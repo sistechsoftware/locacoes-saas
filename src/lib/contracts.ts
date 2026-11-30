@@ -3,7 +3,7 @@ import { batch, insert, nextNumber, one, run } from "./db";
 import { getSettings, renderTemplate, renderTemplateHtml, settingsDaEmpresa, type Settings } from "./settings";
 import { getCompanySignature } from "./assinatura-empresa";
 import { contractUsesHtml, itensParaHtml, marcaConfiavel } from "./contract-html";
-import { getReservation, reservationItems, reservationMoney } from "./reservations";
+import { componentesDosItens, getReservation, reservationItems, reservationMoney } from "./reservations";
 import {
   adiantamentoPrevisto,
   adiantamentosRecebidos,
@@ -19,7 +19,57 @@ import { dateBR, dataPorExtensoBR, docBR, money, nowLocal, percentualBR, phoneBR
 /* ------------------------------------------------------------------ */
 
 /** Item da reserva no minimo que o contrato usa para listar. */
-export type ItemContrato = { qty: number; product_name: string; subtotal_cents: number };
+export type ItemContrato = {
+  qty: number;
+  product_name: string;
+  subtotal_cents: number;
+  /**
+   * Composicao CONTRATADA do kit (vazia em produto simples): quantas pecas de
+   * cada componente a reserva leva. Vem do retrato gravado na reserva, nunca do
+   * cadastro atual do kit — mudar a receita de um kit nao altera contratos
+   * antigos.
+   */
+  componentes?: { name: string; qty: number }[];
+};
+
+/**
+ * Descricao do item no contrato, com a composicao do kit entre parenteses na
+ * MESMA linha: "10x Kit Mesa + Cadeiras (10 Mesa e 40 Cadeira)".
+ *
+ * Produto comum sai exatamente como sempre saiu (sem parenteses). Os nomes dos
+ * componentes sao os do cadastro do produto, preservados como estao — o
+ * contrato nao inventa plural nem singular.
+ */
+export function nomeItemContrato(nome: string, componentes?: { name: string; qty: number }[] | null): string {
+  const partes = (componentes ?? [])
+    .filter((c) => c && Number(c.qty) > 0 && String(c.name ?? "").trim() !== "")
+    .map((c) => `${Number(c.qty)} ${String(c.name).trim()}`);
+  return partes.length ? `${nome} (${partes.join(" e ")})` : nome;
+}
+
+/**
+ * Itens da reserva ja com a composicao contratada de cada kit, prontos para as
+ * duas variaveis de itens.
+ *
+ * Uma unica leitura da composicao atende {{itens}} e {{itens_com_frete}}, no
+ * modelo de impressao e no digital.
+ */
+async function itensDoContrato(reservationId: number, companyId?: number): Promise<ItemContrato[]> {
+  const [itens, composicoes] = await Promise.all([
+    reservationItems(reservationId, companyId),
+    componentesDosItens(reservationId, companyId),
+  ]);
+  return itens.map((i) => ({
+    ...i,
+    // quantidade total de cada componente = receita historica x quantidade contratada
+    componentes: (composicoes.get(i.id) ?? []).map((c) => ({ name: c.name, qty: c.qty_per_unit * (Number(i.qty) || 0) })),
+  }));
+}
+
+/** Linha de {{itens}} (formato antigo, com os pontos) de um item. */
+function linhaItemSimples(i: ItemContrato): string {
+  return `${i.qty} x ${nomeItemContrato(i.product_name, i.componentes)} .......... ${money(i.subtotal_cents)}`;
+}
 
 /**
  * Linhas de {{itens_com_frete}}: cada item locado com quantidade e subtotal e,
@@ -32,7 +82,7 @@ export type ItemContrato = { qty: number; product_name: string; subtotal_cents: 
 export function linhasItensComFrete(items: ItemContrato[], freightCents: number): string[] {
   const linhas = (items ?? [])
     .filter((i) => String(i?.product_name ?? "").trim() !== "")
-    .map((i) => `${i.qty} x ${i.product_name} — ${money(i.subtotal_cents)}`);
+    .map((i) => `${i.qty} x ${nomeItemContrato(i.product_name, i.componentes)} — ${money(i.subtotal_cents)}`);
   if (Number(freightCents) > 0) linhas.push(`Serviço de frete — ${money(freightCents)}`);
   return linhas;
 }
@@ -62,7 +112,7 @@ export async function buildContractBody(reservationId: number, contractNumber: s
   const s = await getSettings();
   const r = await getReservation(reservationId);
   if (!r) throw new Error("Reserva não encontrada");
-  const items = await reservationItems(reservationId);
+  const items = await itensDoContrato(reservationId);
   const m = await reservationMoney(reservationId);
 
   /**
@@ -71,9 +121,7 @@ export async function buildContractBody(reservationId: number, contractNumber: s
    * HTML e as demais variaveis escapadas (veja renderTemplateHtml).
    */
   if (!contractUsesHtml(s.contract_template)) {
-    const itensTexto = items
-      .map((i) => `- ${i.qty} x ${i.product_name} .......... ${money(i.subtotal_cents)}`)
-      .join("\n");
+    const itensTexto = items.map((i) => `- ${linhaItemSimples(i)}`).join("\n");
 
     return renderTemplate(
       s.contract_template,
@@ -89,11 +137,7 @@ export async function buildContractBody(reservationId: number, contractNumber: s
 
   const vars = {
     ...(await variaveisComuns(s, r, m, contractNumber)),
-    itens: marcaConfiavel(
-      itensParaHtml(
-        items.map((i) => `${i.qty} x ${i.product_name} .......... ${money(i.subtotal_cents)}`),
-      ),
-    ),
+    itens: marcaConfiavel(itensParaHtml(items.map((i) => linhaItemSimples(i)))),
     itens_com_frete: marcaConfiavel(itensComFreteHtml(items, r.freight_cents, r.total_cents)),
   };
 
@@ -126,13 +170,11 @@ export async function buildContractBodyDigital(
   const s = companyId !== undefined ? await settingsDaEmpresa(companyId) : await getSettings();
   const r = await getReservation(reservationId, companyId);
   if (!r) throw new Error("Reserva não encontrada");
-  const items = await reservationItems(reservationId, companyId);
+  const items = await itensDoContrato(reservationId, companyId);
   const m = await reservationMoney(reservationId, companyId);
 
   if (!contractUsesHtml(s.contract_template_digital)) {
-    const itensTexto = items
-      .map((i) => `- ${i.qty} x ${i.product_name} .......... ${money(i.subtotal_cents)}`)
-      .join("\n");
+    const itensTexto = items.map((i) => `- ${linhaItemSimples(i)}`).join("\n");
 
     return renderTemplate(
       s.contract_template_digital,
@@ -151,11 +193,7 @@ export async function buildContractBodyDigital(
     ...(await variaveisComuns(s, r, m, contractNumber, companyId)),
     // disponivel so no modelo digital: cidade + data de abertura por extenso
     data_assinatura_digital: variavelDataAssinaturaDigital(),
-    itens: marcaConfiavel(
-      itensParaHtml(
-        items.map((i) => `${i.qty} x ${i.product_name} .......... ${money(i.subtotal_cents)}`),
-      ),
-    ),
+    itens: marcaConfiavel(itensParaHtml(items.map((i) => linhaItemSimples(i)))),
     itens_com_frete: marcaConfiavel(itensComFreteHtml(items, r.freight_cents, r.total_cents)),
   };
 

@@ -335,6 +335,49 @@ export async function itemsForReservations(ids: number[], companyId?: number): P
   return porReserva;
 }
 
+/**
+ * Composicao CONTRATADA de cada item da reserva, por reservation_item_id.
+ *
+ * Le reservation_item_components — o retrato da composicao gravado no momento
+ * em que a reserva foi salva (writeRental apaga e regrava a cada edicao). Por
+ * isso alterar o cadastro de um kit depois NAO muda reservas antigas.
+ *
+ * Produto simples grava uma linha 1:1 apontando para ele mesmo (backfill da
+ * migration 0002 e writeRental): isso nao e composicao e e descartado aqui,
+ * do mesmo jeito que em itemsForReservations.
+ *
+ * Reserva sem composicao gravada devolve mapa vazio: nenhum fallback para o
+ * cadastro atual, justamente para nao reescrever o passado.
+ */
+export async function componentesDosItens(
+  reservationId: number,
+  companyId?: number,
+): Promise<Map<number, { product_id: number; name: string; qty_per_unit: number }[]>> {
+  const cid = await empresa(companyId);
+  const rows = await all<any>(
+    `SELECT c.reservation_item_id, c.product_id, c.qty, c.qty_per_unit, p.name AS product_name,
+            i.product_id AS item_product_id
+       FROM reservation_item_components c
+       JOIN products p ON p.id = c.product_id
+       JOIN reservation_items i ON i.id = c.reservation_item_id
+      WHERE c.reservation_id = ? AND c.company_id = ?
+      ORDER BY c.id`,
+    [reservationId, cid],
+  );
+  // qty_per_unit e a receita historica do kit ("4 cadeiras por kit"): e ela que
+  // multiplica a quantidade contratada, entao a linha nunca fica incoerente
+  // com a quantidade exibida antes do nome do kit.
+  const porItem = new Map<number, { product_id: number; name: string; qty_per_unit: number }[]>();
+  for (const row of rows) {
+    if (row.product_id === row.item_product_id) continue;
+    const lista = porItem.get(row.reservation_item_id) ?? [];
+    const porUnidade = Number(row.qty_per_unit) || 0;
+    if (porUnidade > 0) lista.push({ product_id: row.product_id, name: row.product_name, qty_per_unit: porUnidade });
+    porItem.set(row.reservation_item_id, lista);
+  }
+  return porItem;
+}
+
 /** Total de pecas fisicas que saem do galpao, util para carga e conferencia. */
 export function pecasFisicas(itens: ItemResumo[]): number {
   return itens.reduce(
