@@ -3,6 +3,19 @@
 export const money = (cents: number | null | undefined) =>
   ((cents ?? 0) / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
+/**
+ * Percentual para leitura no documento: 30 -> "30%", 12.5 -> "12,5%",
+ * 33.333... -> "33,33%".
+ *
+ * Duas casas no maximo e sem zeros a direita ("30%", nunca "30,00%"), que e
+ * como o operador escreve o percentual no contrato. Sempre dentro de 0–100:
+ * valor invalido vira 0% e nada aqui produz percentual negativo.
+ */
+export function percentualBR(pct: number): string {
+  const n = Number.isFinite(pct) ? Math.round(Math.min(100, Math.max(0, pct)) * 100) / 100 : 0;
+  return `${String(n).replace(".", ",")}%`;
+}
+
 export const moneyShort = (cents: number | null | undefined) => {
   const v = (cents ?? 0) / 100;
   if (Math.abs(v) >= 1000)

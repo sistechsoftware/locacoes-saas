@@ -398,7 +398,13 @@ export default async function ConfiguracoesPage({
               {"{{endereco_evento}}"}, {"{{itens}}"}, {"{{itens_com_frete}}"}, {"{{data_entrega}}"},{" "}
               {"{{valor_itens}}"}, {"{{valor_frete}}"}, {"{{valor_montagem}}"}, {"{{valor_desmontagem}}"},{" "}
               {"{{valor_outros}}"}, {"{{valor_desconto}}"}, {"{{valor_total}}"}, {"{{valor_caucao}}"},{" "}
-              {"{{adiantamento_valor}}"}, {"{{adiantamento_percentual}}"}, {"{{valor_saldo}}"}, {"{{data_hoje}}"}. Um campo sem cadastro vira uma linha para preencher à mão no impresso.
+              {"{{adiantamento_valor}}"}, {"{{adiantamento_percentual}}"}, {"{{valor_saldo}}"},{" "}
+              {"{{percentual_adiantamento}}"}, {"{{percentual_saldo}}"}, {"{{data_hoje}}"}. Um campo sem cadastro vira uma linha para preencher à mão no impresso.
+            </p>
+            <p className="text-xs text-stone-500">
+              <b>{"{{percentual_adiantamento}}"}</b> é o percentual de adiantamento realmente recebido (adiantamentos pagos ÷
+              total da reserva). Sem adiantamento pago, vale o percentual padrão de Configurações › Empresa.{" "}
+              <b>{"{{percentual_saldo}}"}</b> é o restante (100% − adiantamento). Os dois saem como 30%, 70%, 100% ou 0%.
             </p>
             <p className="text-xs text-stone-500">
               <b>{"{{itens}}"}</b> lista os itens locados, a quantidade e o valor de cada um.{" "}
