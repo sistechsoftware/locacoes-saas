@@ -92,6 +92,20 @@ export async function congelarCorpoAoAbrir(registro: any): Promise<any> {
   if (registro.contract_status === "assinado") return registro;
   if (registro.contract_status === "cancelado") return registro;
 
+  /**
+   * Texto personalizado pelo operador: o modelo digital NAO e renderizado por
+   * cima. O cliente le exatamente a versao vigente do contrato — a mesma da
+   * tela interna e da impressao — e ela fica congelada a partir desta abertura.
+   */
+  if (registro.body_manual_at) {
+    const agora = nowLocal();
+    await run(`UPDATE contracts SET body_frozen_at = ? WHERE id = ? AND body_frozen_at IS NULL`, [
+      agora,
+      registro.contract_id,
+    ]);
+    return { ...registro, body_frozen_at: registro.body_frozen_at ?? agora };
+  }
+
   const contrato = await one<any>(
     `SELECT number, reservation_id, status FROM contracts WHERE id = ?`,
     [registro.contract_id],
@@ -135,6 +149,7 @@ export async function porToken(token: string) {
   const hash = await sha256(token);
   return await one<any>(
     `SELECT a.*, c.number AS contract_number, c.body, c.status AS contract_status, c.body_frozen_at AS body_frozen_at,
+            c.body_manual_at AS body_manual_at,
             c.superseded_by_id, c.revoked_reason,
             r.number AS reservation_number, r.event_date, r.address, r.district, r.city, r.total_cents,
             cli.name AS customer_name

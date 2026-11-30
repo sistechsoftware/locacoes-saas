@@ -30,7 +30,7 @@ export default async function ContratoPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ erro?: string; editar?: string; token?: string }>;
+  searchParams: Promise<{ erro?: string; ok?: string; editar?: string; token?: string }>;
 }) {
   /* company_id vem SEMPRE do contexto autenticado: o contrato da URL so
      resolve se pertencer a esta empresa (fecha o IDOR por id). */
@@ -99,6 +99,7 @@ export default async function ContratoPage({
         />
 
         {sp.erro && <Alerta tone="vermelho">{sp.erro}</Alerta>}
+        {sp.ok && <Alerta tone="verde">{sp.ok}</Alerta>}
 
         {revogado && (
           <Alerta tone="vermelho" title={c.superseded_by_id ? "Contrato substituído" : "Contrato cancelado"}>
@@ -226,7 +227,9 @@ export default async function ContratoPage({
             <form action={regenerateContract}>
               <input type="hidden" name="id" value={c.id} />
               <SubmitButton
-                variant="secundario"confirm="Regerar o texto com os dados atuais da reserva? O texto atual será substituído.">
+                variant="secundario"
+                confirm="Regerar o texto com os dados atuais da reserva? O texto do modelo será reaplicado; se você editou o texto manualmente, a sua edição será preservada."
+              >
                 Regerar Texto
               </SubmitButton>
             </form>

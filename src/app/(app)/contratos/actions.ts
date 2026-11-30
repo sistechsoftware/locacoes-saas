@@ -5,9 +5,9 @@ import { one, run } from "@/lib/db";
 import { assertAdmin, requireModuleEdit } from "@/lib/auth";
 import { logAction } from "@/lib/audit";
 import {
-  buildContractBody,
-  buildContractBodyDigital,
   ensureContract,
+  regenerarCorpoContrato,
+  salvarCorpoManual,
   substituirContrato as substituirContratoDb,
 } from "@/lib/contracts";
 import { getCompanySignature } from "@/lib/assinatura-empresa";
@@ -51,9 +51,13 @@ export async function regenerateContract(fd: FormData) {
   }
   const assinaturas = await assinaturasDoContrato(id);
   const temLinkAberto = assinaturas.some((a: any) => a.status === "pendente");
-  const body = temLinkAberto
-    ? await buildContractBodyDigital(c.reservation_id, c.number)
-    : await buildContractBody(c.reservation_id, c.number);
+  /**
+   * A regra de "regerar" vive em lib/contracts (regenerarCorpoContrato): se o
+   * contrato ainda esta no texto do modelo, o corpo e reescrito; se o operador
+   * editou o texto a mao, o texto e PRESERVADO e so body_generated (o texto do
+   * modelo) e atualizado. Nada e sobrescrito em silencio.
+   */
+  const resultado = await regenerarCorpoContrato(c, temLinkAberto, companyId);
   /**
    * Regerar e uma acao explicita sobre este contrato: a flag passa a refletir
    * o momento do reprocessamento (se a assinatura da empresa existe agora,
@@ -61,14 +65,28 @@ export async function regenerateContract(fd: FormData) {
    * sao tocados — seus NULLs permanecem.
    */
   const temAssinaturaEmpresa = (await getCompanySignature()) !== null;
-  await run(`UPDATE contracts SET body = ?, company_signature_included = ? WHERE id = ? AND company_id = ?`, [
-    body,
+  await run(`UPDATE contracts SET company_signature_included = ? WHERE id = ? AND company_id = ?`, [
     temAssinaturaEmpresa ? 1 : 0,
     id,
     companyId,
   ]);
-  await logAction(user, "editar", "contrato", id, `${user.name} regerou o contrato ${c.number}`);
+  await logAction(
+    user,
+    "editar",
+    "contrato",
+    id,
+    resultado.manual
+      ? `${user.name} regerou o contrato ${c.number} (texto personalizado preservado)`
+      : `${user.name} regerou o contrato ${c.number}`,
+  );
   revalidatePath(`/contratos/${id}`);
+  if (resultado.manual) {
+    redirect(
+      `/contratos/${id}?ok=${encodeURIComponent(
+        "O texto do contrato foi editado manualmente, então ele foi preservado. O texto do modelo foi atualizado e será usado nos próximos contratos; a sua edição continua valendo aqui.",
+      )}`,
+    );
+  }
 }
 
 export async function setContractStatus(fd: FormData) {
@@ -113,7 +131,10 @@ export async function saveContractBody(fd: FormData) {
     );
   }
   const body = String(fd.get("body") ?? "");
-  await run(`UPDATE contracts SET body = ? WHERE id = ? AND company_id = ?`, [body, id, user.company_id]);
+  // grava a versao vigente e marca a edicao manual (body_manual_at): e essa
+  // marca que impede a regeneracao e a abertura do link publico de voltarem
+  // ao texto do modelo por cima do que o operador escreveu.
+  await salvarCorpoManual(id, user.company_id, body);
   await logAction(user, "editar", "contrato", id, `${user.name} editou o texto do contrato`);
   revalidatePath(`/contratos/${id}`);
 }
