@@ -8,6 +8,49 @@ import { adiantamentoPrevisto, percentualAdiantamento, saldoContratualPrevisto }
 import { exprDePct } from "./desconto";
 import { dateBR, dataPorExtensoBR, docBR, money, nowLocal, phoneBR, today } from "./format";
 
+/* ------------------------------------------------------------------ */
+/* Itens com frete ({{itens_com_frete}})                               */
+/* ------------------------------------------------------------------ */
+
+/** Item da reserva no minimo que o contrato usa para listar. */
+export type ItemContrato = { qty: number; product_name: string; subtotal_cents: number };
+
+/**
+ * Linhas de {{itens_com_frete}}: cada item locado com quantidade e subtotal e,
+ * quando a reserva tem frete contratado, o servico de frete como ultima linha.
+ *
+ * A variavel {{itens}} continua sendo montada exatamente como sempre foi (veja
+ * buildContractBody/buildContractBodyDigital); esta funcao e o UNICO lugar que
+ * monta a lista nova, para o modelo de impressao e o digital nao divergirem.
+ */
+export function linhasItensComFrete(items: ItemContrato[], freightCents: number): string[] {
+  const linhas = (items ?? [])
+    .filter((i) => String(i?.product_name ?? "").trim() !== "")
+    .map((i) => `${i.qty} x ${i.product_name} — ${money(i.subtotal_cents)}`);
+  if (Number(freightCents) > 0) linhas.push(`Serviço de frete — ${money(freightCents)}`);
+  return linhas;
+}
+
+/**
+ * {{itens_com_frete}} em TEXTO PURO: titulo, linhas e total.
+ *
+ * O total e o total da reserva — o MESMO de {{valor_total}}, que ja inclui
+ * frete, montagem, desmontagem, outros servicos, hora extra e desconto (veja
+ * recalcReservation em ./reservations).
+ */
+export function itensComFreteTexto(items: ItemContrato[], freightCents: number, totalCents: number): string {
+  const linhas = linhasItensComFrete(items, freightCents);
+  if (!linhas.length) return "";
+  return ["ITENS DA RESERVA", "", ...linhas.map((l) => `- ${l}`), "", `Total: ${money(totalCents)}`].join("\n");
+}
+
+/** {{itens_com_frete}} no modelo formatado (HTML): lista + total em negrito. */
+export function itensComFreteHtml(items: ItemContrato[], freightCents: number, totalCents: number): string {
+  const linhas = linhasItensComFrete(items, freightCents);
+  if (!linhas.length) return "";
+  return `<p><b>ITENS DA RESERVA</b></p>${itensParaHtml(linhas)}<p><b>Total: ${money(totalCents)}</b></p>`;
+}
+
 /** Monta o texto do contrato a partir do modelo configurado e dos dados da reserva. */
 export async function buildContractBody(reservationId: number, contractNumber: string): Promise<string> {
   const s = await getSettings();
@@ -31,6 +74,7 @@ export async function buildContractBody(reservationId: number, contractNumber: s
       {
         ...(await variaveisComuns(s, r, m, contractNumber)),
         itens: itensTexto,
+        itens_com_frete: itensComFreteTexto(items, r.freight_cents, r.total_cents),
       },
       // campo sem cadastro vira linha para preencher a mao no documento impresso
       { vazio: "linha" },
@@ -44,6 +88,7 @@ export async function buildContractBody(reservationId: number, contractNumber: s
         items.map((i) => `${i.qty} x ${i.product_name} .......... ${money(i.subtotal_cents)}`),
       ),
     ),
+    itens_com_frete: marcaConfiavel(itensComFreteHtml(items, r.freight_cents, r.total_cents)),
   };
 
   return renderTemplateHtml(s.contract_template, vars, { vazio: "linha" });
@@ -90,6 +135,7 @@ export async function buildContractBodyDigital(
         // disponivel so no modelo digital: cidade + data de abertura por extenso
         data_assinatura_digital: variavelDataAssinaturaDigital(),
         itens: itensTexto,
+        itens_com_frete: itensComFreteTexto(items, r.freight_cents, r.total_cents),
       },
       { vazio: "linha" },
     );
@@ -104,6 +150,7 @@ export async function buildContractBodyDigital(
         items.map((i) => `${i.qty} x ${i.product_name} .......... ${money(i.subtotal_cents)}`),
       ),
     ),
+    itens_com_frete: marcaConfiavel(itensComFreteHtml(items, r.freight_cents, r.total_cents)),
   };
 
   return renderTemplateHtml(s.contract_template_digital, vars, { vazio: "linha" });
@@ -218,10 +265,99 @@ async function criarContrato(reservationId: number, userId?: number): Promise<nu
   const number = await nextNumber("contracts", "CTR");
   const body = await buildContractBody(reservationId, number);
   const temAssinaturaEmpresa = (await getCompanySignature()) !== null;
+  // body_generated guarda o texto do MODELO neste momento: e a referencia para
+  // saber, depois, se body ainda e o texto gerado ou ja foi personalizado.
   return await insert(
-    `INSERT INTO contracts (number, reservation_id, status, body, created_by, company_signature_included, company_id) VALUES (?,?,'pendente',?,?,?,?)`,
-    [number, reservationId, body, userId ?? null, temAssinaturaEmpresa ? 1 : 0, dono?.company_id ?? 1],
+    `INSERT INTO contracts (number, reservation_id, status, body, body_generated, created_by, company_signature_included, company_id) VALUES (?,?,'pendente',?,?,?,?,?)`,
+    [number, reservationId, body, body, userId ?? null, temAssinaturaEmpresa ? 1 : 0, dono?.company_id ?? 1],
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* Texto do contrato: gerado pelo modelo x personalizado pelo usuario  */
+/* ------------------------------------------------------------------ */
+
+export type ContratoTexto = {
+  id: number;
+  number: string;
+  reservation_id: number;
+  body: string | null;
+  body_generated?: string | null;
+  body_manual_at?: string | null;
+};
+
+/**
+ * O texto do contrato foi personalizado pelo operador?
+ *
+ * Duas evidencias, na ordem em que a informacao e segura:
+ *   1. body_manual_at preenchido: houve edicao manual (marcacao explicita);
+ *   2. body diferente do ultimo texto do modelo (body_generated).
+ *
+ * Contrato antigo, com os dois campos NULL, devolve false: e tratado como
+ * texto do modelo, exatamente o comportamento que ja existia.
+ */
+export function contratoTemEdicaoManual(c: {
+  body?: string | null;
+  body_generated?: string | null;
+  body_manual_at?: string | null;
+}): boolean {
+  if (c.body_manual_at) return true;
+  if (c.body_generated === null || c.body_generated === undefined) return false;
+  return c.body !== c.body_generated;
+}
+
+/**
+ * Salva o texto editado a mao.
+ *
+ * Grava body (a versao vigente, a que a tela, a impressao e o link publico
+ * usam) e marca body_manual_at. body_generated NAO e tocado: ele continua
+ * guardando o texto do modelo, que e o que permite regerar outros contratos
+ * sem perder este.
+ */
+export async function salvarCorpoManual(contractId: number, companyId: number, body: string): Promise<void> {
+  await run(`UPDATE contracts SET body = ?, body_manual_at = ? WHERE id = ? AND company_id = ?`, [
+    body,
+    nowLocal(),
+    contractId,
+    companyId,
+  ]);
+}
+
+export type ResultadoRegeneracao = {
+  /** O texto vigente foi substituido pelo texto novo do modelo. */
+  atualizado: boolean;
+  /** O contrato tinha edicao manual e o texto personalizado foi preservado. */
+  manual: boolean;
+};
+
+/**
+ * Regera o texto a partir do modelo e dos dados atuais da reserva SEM apagar a
+ * edicao manual.
+ *
+ *   * contrato ainda no texto do modelo: body passa a ser o texto novo (e
+ *     body_generated tambem) — comportamento de sempre;
+ *   * contrato personalizado: body fica intacto e so body_generated e
+ *     atualizado. O operador e avisado (a action devolve a mensagem).
+ *
+ * A decisao fica aqui, e nao na action, para a mesma regra valer em qualquer
+ * caminho que venha a regerar um contrato.
+ */
+export async function regenerarCorpoContrato(
+  c: ContratoTexto,
+  usarModeloDigital: boolean,
+  companyId?: number,
+): Promise<ResultadoRegeneracao> {
+  const gerado = usarModeloDigital
+    ? await buildContractBodyDigital(c.reservation_id, c.number, companyId)
+    : await buildContractBody(c.reservation_id, c.number);
+
+  if (contratoTemEdicaoManual(c)) {
+    await run(`UPDATE contracts SET body_generated = ? WHERE id = ?`, [gerado, c.id]);
+    return { atualizado: false, manual: true };
+  }
+
+  await run(`UPDATE contracts SET body = ?, body_generated = ? WHERE id = ?`, [gerado, gerado, c.id]);
+  return { atualizado: true, manual: false };
 }
 
 export type ResultadoSubstituicao =

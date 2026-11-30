@@ -395,10 +395,17 @@ export default async function ConfiguracoesPage({
               {"{{cliente_email}}"}, {"{{cliente_endereco}}"}, {"{{cliente_bairro}}"}, {"{{cliente_cidade}}"},{" "}
               {"{{empresa}}"}, {"{{cnpj}}"}, {"{{endereco_empresa}}"}, {"{{telefone_empresa}}"},{" "}
               {"{{cidade_empresa}}"}, {"{{contrato}}"}, {"{{reserva}}"}, {"{{data_evento}}"},{" "}
-              {"{{endereco_evento}}"}, {"{{itens}}"}, {"{{data_entrega}}"}, {"{{data_retirada}}"},{" "}
+              {"{{endereco_evento}}"}, {"{{itens}}"}, {"{{itens_com_frete}}"}, {"{{data_entrega}}"},{" "}
               {"{{valor_itens}}"}, {"{{valor_frete}}"}, {"{{valor_montagem}}"}, {"{{valor_desmontagem}}"},{" "}
               {"{{valor_outros}}"}, {"{{valor_desconto}}"}, {"{{valor_total}}"}, {"{{valor_caucao}}"},{" "}
               {"{{adiantamento_valor}}"}, {"{{adiantamento_percentual}}"}, {"{{valor_saldo}}"}, {"{{data_hoje}}"}. Um campo sem cadastro vira uma linha para preencher à mão no impresso.
+            </p>
+            <p className="text-xs text-stone-500">
+              <b>{"{{itens}}"}</b> lista os itens locados, a quantidade e o valor de cada um.{" "}
+              <b>{"{{itens_com_frete}}"}</b> traz a mesma lista organizada (com o título “ITENS DA RESERVA”), o
+              serviço de frete quando contratado e o total — útil para contratos com frete.{" "}
+              <b>{"{{valor_total}}"}</b> é o total do contrato e já inclui frete, montagem, desmontagem, outros
+              serviços, hora extra e desconto.
             </p>
             <p className="text-xs text-stone-500">
               No modelo digital, além destes campos, está disponível a variável{" "}
