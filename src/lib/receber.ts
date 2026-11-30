@@ -328,6 +328,82 @@ export async function percentualAdiantamento(companyId?: number): Promise<number
 }
 
 /**
+ * Adiantamento EFETIVAMENTE RECEBIDO da reserva, em centavos (liquido).
+ *
+ * Le SO o livro do caixa (`payments`), nunca as previsoes: adiantamento
+ * agendado e ainda em aberto e promessa, nao dinheiro. E o adiantamento e
+ * identificado pelas mesmas marcas que o fluxo grava:
+ *
+ *   1. recebido no ato (cenario A de criarAdiantamento): pagamento com
+ *      notes='Adiantamento' e sem entry_id;
+ *   2. agendado e depois CONFIRMADO (confirmarAdiantamento): pagamento ligado
+ *      por entry_id a um lancamento category='Adiantamento'.
+ *
+ * Pagamento comum de reserva nao entra, mesmo que quite a reserva.
+ *
+ * Estorno: a devolucao e uma linha NEGATIVA ligada ao recebimento original por
+ * `refund_of_payment_id` (ver ./estornos). Ela entra com o sinal negativo e o
+ * original continua no historico, entao a soma da exatamente o liquido — o
+ * adiantamento estornado deixa de contar, sem apagar nada e sem contar duas
+ * vezes o mesmo lancamento (cada linha e somada uma unica vez).
+ *
+ * Exclusao ja e um DELETE em payments: registro apagado nao aparece na soma.
+ * Tambem ficam de fora linhas de transferencia entre contas (transfer_group),
+ * que nao sao recebimento de reserva.
+ */
+export async function adiantamentosRecebidos(reservationId: number, companyId?: number): Promise<number> {
+  const cid = await empresa(companyId);
+  const total = await scalar<number>(
+    `SELECT COALESCE(SUM(p.amount_cents),0)
+       FROM payments p
+       LEFT JOIN financial_entries e ON e.id = p.entry_id
+       LEFT JOIN payments origem ON origem.id = p.refund_of_payment_id
+       LEFT JOIN financial_entries oe ON oe.id = origem.entry_id
+      WHERE p.reservation_id = ? AND p.company_id = ? AND p.transfer_group IS NULL
+        AND (
+          (p.refund_of_payment_id IS NULL AND p.amount_cents > 0
+             AND (p.notes = 'Adiantamento' OR e.category = 'Adiantamento'))
+          OR
+          (p.refund_of_payment_id IS NOT NULL
+             AND (origem.notes = 'Adiantamento' OR oe.category = 'Adiantamento'))
+        )`,
+    [reservationId, cid],
+  );
+  return Number(total ?? 0);
+}
+
+export type PercentuaisContrato = { adiantamento: number; saldo: number };
+
+/**
+ * Percentuais do contrato: adiantamento e saldo restante.
+ *
+ * Pura de proposito — a regra mora aqui e a tela/documento so formata.
+ *
+ *   * com adiantamento RECEBIDO e total valido: percentual real =
+ *     (recebido / total) * 100, e ele prevalece sobre o padrao da empresa;
+ *   * sem adiantamento recebido (ou sem base de calculo, porque o total e zero
+ *     ou invalido): vale o percentual padrao de Configuracoes > Empresa.
+ *
+ * Os dois percentuais sao limitados a 0–100 (adiantamento maior que o total nao
+ * produz percentual negativo nem saldo negativo) e arredondados a duas casas; o
+ * saldo e 100 menos o adiantamento JA arredondado, entao os dois sempre somam
+ * exatamente 100. Nada aqui le ou grava reserva, adiantamento ou configuracao:
+ * e so o retrato financeiro do momento da geracao.
+ */
+export function percentuaisContrato(
+  totalCents: number,
+  recebidoCents: number,
+  percentualPadrao: number,
+): PercentuaisContrato {
+  const total = Number.isFinite(totalCents) ? totalCents : 0;
+  const recebido = Number.isFinite(recebidoCents) ? recebidoCents : 0;
+  const padrao = Number.isFinite(percentualPadrao) ? percentualPadrao : 0;
+  const base = total > 0 && recebido > 0 ? (recebido / total) * 100 : padrao;
+  const adiantamento = Math.round(Math.min(100, Math.max(0, base)) * 100) / 100;
+  return { adiantamento, saldo: Math.round((100 - adiantamento) * 100) / 100 };
+}
+
+/**
  * Adiantamento PREVISTO da reserva: a condicao comercial combinada com o
  * cliente, escrita no livro do PREVISTO — independente de o dinheiro ja ter
  * entrado. E a fonte de {{adiantamento_valor}} no contrato.

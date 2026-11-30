@@ -4,9 +4,15 @@ import { getSettings, renderTemplate, renderTemplateHtml, settingsDaEmpresa, typ
 import { getCompanySignature } from "./assinatura-empresa";
 import { contractUsesHtml, itensParaHtml, marcaConfiavel } from "./contract-html";
 import { getReservation, reservationItems, reservationMoney } from "./reservations";
-import { adiantamentoPrevisto, percentualAdiantamento, saldoContratualPrevisto } from "./receber";
+import {
+  adiantamentoPrevisto,
+  adiantamentosRecebidos,
+  percentualAdiantamento,
+  percentuaisContrato,
+  saldoContratualPrevisto,
+} from "./receber";
 import { exprDePct } from "./desconto";
-import { dateBR, dataPorExtensoBR, docBR, money, nowLocal, phoneBR, today } from "./format";
+import { dateBR, dataPorExtensoBR, docBR, money, nowLocal, percentualBR, phoneBR, today } from "./format";
 
 /* ------------------------------------------------------------------ */
 /* Itens com frete ({{itens_com_frete}})                               */
@@ -178,6 +184,16 @@ async function variaveisComuns(
   const adiantamento = await adiantamentoPrevisto(r.id, companyId);
   const saldoContratual = saldoContratualPrevisto(r.total_cents, adiantamento);
   const pctAdiantamento = await percentualAdiantamento(companyId);
+  /* Percentuais das novas variaveis: o adiantamento EFETIVAMENTE RECEBIDO
+   * prevalece sobre o padrao da empresa; sem recebimento, vale o padrao. O
+   * total e o MESMO de {{valor_total}} (reservations.total_cents, com frete,
+   * servicos, hora extra e desconto ja na composicao) — nenhuma leitura nova
+   * de dinheiro, so o retrato do momento. */
+  const percentuais = percentuaisContrato(
+    r.total_cents,
+    await adiantamentosRecebidos(r.id, companyId),
+    pctAdiantamento,
+  );
 
   return {
       empresa: s.company_name,
@@ -215,6 +231,10 @@ async function variaveisComuns(
       // vazio — e a estrategia "linha" nao desenha sublinhado em variavel
       // calculada (fora do LARGURA_LINHA), entao ela nao aparece
       adiantamento_percentual: pctAdiantamento > 0 ? (exprDePct(pctAdiantamento) ?? "") : "",
+      // percentual REAL do adiantamento recebido (ou o padrao da empresa, sem
+      // recebimento) e o saldo restante correspondente, sempre somando 100%
+      percentual_adiantamento: percentualBR(percentuais.adiantamento),
+      percentual_saldo: percentualBR(percentuais.saldo),
       valor_saldo: money(saldoContratual),
       data_hoje: dateBR(today()),
   };
