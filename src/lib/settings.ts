@@ -97,6 +97,14 @@ export const DEFAULT_SETTINGS: Settings = {
    * migration (mesmo company_settings dos demais ajustes).
    */
   advance_percent: "",
+  /*
+   * Validade do link publico do Comprovante Digital de Entrega, em dias.
+   * Vazio/0 = nao expira. Fica no MESMO company_settings dos demais ajustes:
+   * nenhuma tabela nova e nenhum valor gravado por padrao, entao quem nunca
+   * abriu a tela continua com o padrao documentado (30 dias) em
+   * lib/delivery-receipt.ts.
+   */
+  delivery_link_days: "30",
   recibo_tamanho: "a4",
   recibo_largura_mm: "105",
   recibo_altura_mm: "148",

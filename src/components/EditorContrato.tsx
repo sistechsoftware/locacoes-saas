@@ -9,6 +9,9 @@ import { contractUsesHtml, plainTemplateToHtml, sanitizeContractHtml } from "@/l
  * Modelos -> Modelo de contrato. Contratos gerados continuam seguindo o fluxo
  * de sempre — quem formata e o modelo, nao a tela de cada contrato.
  *
+ * O mesmo componente serve ao conteudo das clausulas contratuais: mesma barra,
+ * mesmo sanitizador — o gerenciador de clausulas so passa outro rotulo.
+ *
  * Nao ha biblioteca de editor no projeto, entao o editor usa contenteditable
  * com document.execCommand, recurso nativo dos navegadores (inclusive mobile),
  * sem dependencia nova. Na gravacao, o HTML passa pelo sanitizador do contrato
@@ -48,10 +51,16 @@ export default function EditorContrato({
   name,
   valorInicial,
   disabled = false,
+  rotulo = "Modelo do contrato",
+  className = "min-h-[24rem] max-h-[40rem]",
 }: {
   name: string;
   valorInicial: string;
   disabled?: boolean;
+  /** Nome acessivel do campo (o editor de clausula tem o proprio). */
+  rotulo?: string;
+  /** Altura do campo; o padrao e o do modelo de contrato. */
+  className?: string;
 }) {
   const areaRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -217,7 +226,7 @@ export default function EditorContrato({
         ref={areaRef}
         role="textbox"
         aria-multiline="true"
-        aria-label="Modelo do contrato"
+        aria-label={rotulo}
         contentEditable={!disabled}
         suppressContentEditableWarning
         onInput={() => {
@@ -226,7 +235,7 @@ export default function EditorContrato({
         }}
         onBlur={sincronizar}
         onPaste={colarComoTexto}
-        className="campo min-h-[24rem] max-h-[40rem] overflow-y-auto whitespace-pre-wrap font-sans text-sm"
+        className={`campo ${className} overflow-y-auto whitespace-pre-wrap font-sans text-sm`}
       />
 
       {/* valor que vai para o server action; sincronizado com o editor a cada alteracao */}
