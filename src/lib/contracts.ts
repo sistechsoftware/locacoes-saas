@@ -3,6 +3,16 @@ import { batch, insert, nextNumber, one, run } from "./db";
 import { getSettings, renderTemplate, renderTemplateHtml, settingsDaEmpresa, type Settings } from "./settings";
 import { getCompanySignature } from "./assinatura-empresa";
 import { contractUsesHtml, itensParaHtml, marcaConfiavel } from "./contract-html";
+import {
+  clausulasAplicaveis,
+  clausulasHtml,
+  clausulasTexto,
+  inserirAntesDoFecho,
+  snapshotClausulas,
+  snapshotReposicoes,
+  valoresReposicaoHtml,
+  valoresReposicaoTexto,
+} from "./contract-clauses";
 import { componentesDosItens, getReservation, reservationItems, reservationMoney } from "./reservations";
 import {
   adiantamentoPrevisto,
@@ -107,6 +117,27 @@ export function itensComFreteHtml(items: ItemContrato[], freightCents: number, t
   return `<p><b>ITENS DA RESERVA</b></p>${itensParaHtml(linhas)}<p><b>Total: ${money(totalCents)}</b></p>`;
 }
 
+/**
+ * Acrescenta os blocos GERADOS pelo sistema quando o modelo nao tem os
+ * marcadores.
+ *
+ * Modelo antigo/personalizado continua valido: quem ja usa {{clausulas}} e
+ * {{valores_reposicao}} decide onde eles aparecem; quem nao usa recebe os dois
+ * blocos antes do fecho (assinatura/data), sem precisar reconstruir o modelo.
+ */
+function completarComBlocosGerados(
+  documento: string,
+  modelo: string,
+  html: boolean,
+  blocos: { reposicoes: string; clausulas: string },
+): string {
+  const temMarcador = (nome: string) => new RegExp(`\\{\\{\\s*${nome}\\s*\\}\\}`).test(modelo);
+  let saida = documento;
+  if (!temMarcador("valores_reposicao")) saida = inserirAntesDoFecho(saida, blocos.reposicoes, html);
+  if (!temMarcador("clausulas")) saida = inserirAntesDoFecho(saida, blocos.clausulas, html);
+  return saida;
+}
+
 /** Monta o texto do contrato a partir do modelo configurado e dos dados da reserva. */
 export async function buildContractBody(reservationId: number, contractNumber: string): Promise<string> {
   const s = await getSettings();
@@ -114,6 +145,11 @@ export async function buildContractBody(reservationId: number, contractNumber: s
   if (!r) throw new Error("Reserva não encontrada");
   const items = await itensDoContrato(reservationId);
   const m = await reservationMoney(reservationId);
+  const selecao = await clausulasAplicaveis(reservationId);
+  const blocosTexto = {
+    reposicoes: valoresReposicaoTexto(selecao.equipamentos),
+    clausulas: clausulasTexto(selecao.clausulas),
+  };
 
   /**
    * Modelo antigo em texto puro segue o caminho de sempre, byte a byte. Modelo
@@ -123,25 +159,34 @@ export async function buildContractBody(reservationId: number, contractNumber: s
   if (!contractUsesHtml(s.contract_template)) {
     const itensTexto = items.map((i) => `- ${linhaItemSimples(i)}`).join("\n");
 
-    return renderTemplate(
+    const texto = renderTemplate(
       s.contract_template,
       {
         ...(await variaveisComuns(s, r, m, contractNumber)),
         itens: itensTexto,
         itens_com_frete: itensComFreteTexto(items, r.freight_cents, r.total_cents),
+        valores_reposicao: blocosTexto.reposicoes,
+        clausulas: blocosTexto.clausulas,
       },
       // campo sem cadastro vira linha para preencher a mao no documento impresso
       { vazio: "linha" },
     );
+    return completarComBlocosGerados(texto, s.contract_template, false, blocosTexto);
   }
 
   const vars = {
     ...(await variaveisComuns(s, r, m, contractNumber)),
     itens: marcaConfiavel(itensParaHtml(items.map((i) => linhaItemSimples(i)))),
     itens_com_frete: marcaConfiavel(itensComFreteHtml(items, r.freight_cents, r.total_cents)),
+    valores_reposicao: marcaConfiavel(valoresReposicaoHtml(selecao.equipamentos)),
+    clausulas: marcaConfiavel(clausulasHtml(selecao.clausulas)),
   };
 
-  return renderTemplateHtml(s.contract_template, vars, { vazio: "linha" });
+  const html = renderTemplateHtml(s.contract_template, vars, { vazio: "linha" });
+  return completarComBlocosGerados(html, s.contract_template, true, {
+    reposicoes: valoresReposicaoHtml(selecao.equipamentos),
+    clausulas: clausulasHtml(selecao.clausulas),
+  });
 }
 
 /**
@@ -172,11 +217,16 @@ export async function buildContractBodyDigital(
   if (!r) throw new Error("Reserva não encontrada");
   const items = await itensDoContrato(reservationId, companyId);
   const m = await reservationMoney(reservationId, companyId);
+  const selecao = await clausulasAplicaveis(reservationId, companyId);
+  const blocosTexto = {
+    reposicoes: valoresReposicaoTexto(selecao.equipamentos),
+    clausulas: clausulasTexto(selecao.clausulas),
+  };
 
   if (!contractUsesHtml(s.contract_template_digital)) {
     const itensTexto = items.map((i) => `- ${linhaItemSimples(i)}`).join("\n");
 
-    return renderTemplate(
+    const texto = renderTemplate(
       s.contract_template_digital,
       {
         ...(await variaveisComuns(s, r, m, contractNumber, companyId)),
@@ -184,9 +234,12 @@ export async function buildContractBodyDigital(
         data_assinatura_digital: variavelDataAssinaturaDigital(),
         itens: itensTexto,
         itens_com_frete: itensComFreteTexto(items, r.freight_cents, r.total_cents),
+        valores_reposicao: blocosTexto.reposicoes,
+        clausulas: blocosTexto.clausulas,
       },
       { vazio: "linha" },
     );
+    return completarComBlocosGerados(texto, s.contract_template_digital, false, blocosTexto);
   }
 
   const vars = {
@@ -195,9 +248,15 @@ export async function buildContractBodyDigital(
     data_assinatura_digital: variavelDataAssinaturaDigital(),
     itens: marcaConfiavel(itensParaHtml(items.map((i) => linhaItemSimples(i)))),
     itens_com_frete: marcaConfiavel(itensComFreteHtml(items, r.freight_cents, r.total_cents)),
+    valores_reposicao: marcaConfiavel(valoresReposicaoHtml(selecao.equipamentos)),
+    clausulas: marcaConfiavel(clausulasHtml(selecao.clausulas)),
   };
 
-  return renderTemplateHtml(s.contract_template_digital, vars, { vazio: "linha" });
+  const html = renderTemplateHtml(s.contract_template_digital, vars, { vazio: "linha" });
+  return completarComBlocosGerados(html, s.contract_template_digital, true, {
+    reposicoes: valoresReposicaoHtml(selecao.equipamentos),
+    clausulas: clausulasHtml(selecao.clausulas),
+  });
 }
 
 /**
@@ -323,11 +382,28 @@ async function criarContrato(reservationId: number, userId?: number): Promise<nu
   const number = await nextNumber("contracts", "CTR");
   const body = await buildContractBody(reservationId, number);
   const temAssinaturaEmpresa = (await getCompanySignature()) !== null;
+  /*
+   * Snapshot do que foi aplicado AGORA: clausulas e valores de reposicao usados
+   * na geracao ficam gravados junto do contrato. O body ja e congelado, e
+   * editar categoria, clausula ou valor de reposicao depois nao alcanca este
+   * registro — ele e a prova estruturada do momento da contratacao.
+   */
+  const selecao = await clausulasAplicaveis(reservationId, dono?.company_id);
   // body_generated guarda o texto do MODELO neste momento: e a referencia para
   // saber, depois, se body ainda e o texto gerado ou ja foi personalizado.
   return await insert(
-    `INSERT INTO contracts (number, reservation_id, status, body, body_generated, created_by, company_signature_included, company_id) VALUES (?,?,'pendente',?,?,?,?,?)`,
-    [number, reservationId, body, body, userId ?? null, temAssinaturaEmpresa ? 1 : 0, dono?.company_id ?? 1],
+    `INSERT INTO contracts (number, reservation_id, status, body, body_generated, created_by, company_signature_included, company_id, clauses_snapshot, replacements_snapshot) VALUES (?,?,'pendente',?,?,?,?,?,?,?)`,
+    [
+      number,
+      reservationId,
+      body,
+      body,
+      userId ?? null,
+      temAssinaturaEmpresa ? 1 : 0,
+      dono?.company_id ?? 1,
+      snapshotClausulas(selecao.clausulas),
+      snapshotReposicoes(selecao.equipamentos),
+    ],
   );
 }
 

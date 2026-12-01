@@ -284,6 +284,70 @@ export function plainTemplateToHtml(texto: string): string {
  * formatacao do texto puro, sem o traco inicial) e devolve <ul> com o texto
  * de cada linha escapado.
  */
+/**
+ * Tags que o editor de clausula produz (par aberto/fechado) e as que aparecem
+ * sozinhas (<br>, <hr>, <li>).
+ */
+const TAGS_TEXTO = "b|strong|i|em|u|s|strike|sub|sup|p|div|span|ul|ol|h[1-4]|font";
+
+/**
+ * Marcacao de verdade numa clausula: par de tags conhecidas, <br>/<hr> ou
+ * <li>. Um "<b>" solto digitado no textarea antigo NAO conta.
+ */
+const RE_HTML_CLAUSULA = new RegExp(
+  `<\\/?(?:${TAGS_TEXTO})\\b[^>]*>[\\s\\S]*?<\\/(?:${TAGS_TEXTO})>|<br\\s*\\/?>|<hr\\s*\\/?>|<li\\b[^>]*>`,
+  "i",
+);
+
+/**
+ * A clausula tem formatacao (HTML do editor) ou e texto puro?
+ *
+ * A regra e mais estreita que a do MODELO de contrato de proposito: clausula
+ * nasceu de um textarea de texto livre, entao "<b>" digitado como texto nao
+ * pode virar negrito do nada. Apenas marcacao completa (par de tags, <br>,
+ * <hr> ou <li>) e tratada como HTML — clausula antiga segue escapada, igual a
+ * sempre.
+ */
+export function clausulaUsaHtml(text: string | null | undefined): boolean {
+  return !!text && RE_HTML_CLAUSULA.test(text);
+}
+
+/**
+ * Converte HTML formatado em texto simples legivel, para os modelos de
+ * contrato em texto puro (que nao tem negrito, lista nem alinhamento).
+ *
+ * Sem tag conhecida o valor volta EXATAMENTE como veio: clausula antiga em
+ * texto puro nao passa por conversao nenhuma, entao um "&amp;" digitado a mao
+ * continua "&amp;" e o documento antigo segue byte a byte igual. Quando ha
+ * marcacao, quebras viram linhas, itens viram "- " e as entidades produzidas
+ * pelo sanitizador voltam aos caracteres originais.
+ */
+export function htmlParaTextoSimples(html: string): string {
+  const texto = String(html ?? "");
+  if (!texto || !clausulaUsaHtml(texto)) return texto;
+  const semTags = texto
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<hr\s*\/?>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "- ")
+    .replace(/<\/(?:p|div|li|ul|ol|h[1-4])>/gi, "\n")
+    .replace(/<[^>]*>/g, "");
+  return decodificarEntidades(semTags)
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Entidades que o sanitizador produz, de volta ao caractere original. */
+function decodificarEntidades(texto: string): string {
+  return texto
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
 export function itensParaHtml(linhas: string[]): string {
   const validas = linhas.filter((l) => String(l ?? "").trim() !== "");
   if (!validas.length) return "";

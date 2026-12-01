@@ -421,6 +421,9 @@ const API_FORA_DO_GATE = [
   "src/app/api/logout/route.ts",
   "src/app/api/log-erro/route.ts",
   "src/app/api/assinar/route.ts", // pública, sem sessão
+  // Foto do comprovante de entrega: a página pública do cliente não tem sessão.
+  // A autorização é o token do comprovante (hash no banco) + vínculo foto↔comprovante.
+  "src/app/api/entrega/[token]/fotos/[fileId]/route.ts",
 ];
 
 const foraDoGate = (arq: string) =>

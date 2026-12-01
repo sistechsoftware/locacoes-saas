@@ -371,6 +371,24 @@ export default async function ConfiguracoesPage({
       )}
 
       {aba === "modelos" && (
+        <section className="cartao mb-4 flex flex-wrap items-center justify-between gap-3 p-4">
+          <div>
+            <h3 className="text-sm font-bold uppercase tracking-wide text-stone-500">Cláusulas contratuais</h3>
+            <p className="mt-1 text-sm text-stone-600">
+              Crie categorias, escreva suas cláusulas e associe aos produtos. O contrato passa a incluir apenas as
+              cláusulas e os valores de reposição dos equipamentos desta reserva.
+            </p>
+          </div>
+          <Link
+            href="/configuracoes/clausulas"
+            className="rounded-xl border border-nuvem-300 px-4 py-2 text-sm font-semibold"
+          >
+            Abrir gerenciador de cláusulas
+          </Link>
+        </section>
+      )}
+
+      {aba === "modelos" && (
         <Section title={temContratos ? "Modelos de contrato e WhatsApp" : "Modelos de WhatsApp"}>
           <form action={saveTemplates} className="space-y-4">
             {/* Contratos é item pago (empresarial+): fora do plano estes
@@ -412,6 +430,13 @@ export default async function ConfiguracoesPage({
               serviço de frete quando contratado e o total — útil para contratos com frete.{" "}
               <b>{"{{valor_total}}"}</b> é o total do contrato e já inclui frete, montagem, desmontagem, outros
               serviços, hora extra e desconto.
+            </p>
+            <p className="text-xs text-stone-500">
+              <b>{"{{clausulas}}"}</b> traz as cláusulas do gerenciador de cláusulas contratuais que se aplicam à
+              reserva (gerais + condicionais das categorias presentes), na ordem configurada.{" "}
+              <b>{"{{valores_reposicao}}"}</b> traz a relação de valores de reposição apenas dos equipamentos desta
+              locação. Sem essas variáveis no modelo, os dois blocos entram automaticamente antes da data e das
+              assinaturas — modelos existentes continuam válidos, sem reconstrução.
             </p>
             <p className="text-xs text-stone-500">
               No modelo digital, além destes campos, está disponível a variável{" "}

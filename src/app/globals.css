@@ -355,10 +355,18 @@ body {
     break-inside: avoid;
   }
 
-  /* o contrato formatado pode ocupar varias paginas: paragrafos e itens
-     quebram entre folhas, sem cortar o miolo de uma linha */
+  /* Texto corrido atravessa a folha; so as unidades curtas ficam inteiras.
+
+     "break-inside: avoid" em paragrafo/div de contrato longo faz o Chrome
+     empurrar o bloco INTEIRO para a folha seguinte quando ele nao cabe no que
+     sobrou — e o bloco das clausulas (um <div> com todas elas) e maior que
+     uma folha, entao o documento pulava deixando o resto da folha em branco.
+     Paragrafo e div quebram; item de lista e titulo nao. */
   .contrato-rico p,
-  .contrato-rico div,
+  .contrato-rico div {
+    break-inside: auto;
+  }
+
   .contrato-rico li,
   .contrato-rico h3,
   .contrato-rico h4 {

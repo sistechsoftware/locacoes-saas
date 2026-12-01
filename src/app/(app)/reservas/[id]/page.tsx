@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import AvailabilityFilter from "@/components/AvailabilityFilter";
 import { availabilityQuery, addMinutes, type AvailabilityParams } from "@/lib/availability-time";
 import { stockOptions } from "@/lib/availability-settings";
@@ -17,6 +18,15 @@ import {
   reservationOperations,
 } from "@/lib/reservations";
 import { messagesForReservation } from "@/lib/whatsapp";
+import {
+  comprovantesDaReserva,
+  ESTADO_ENTREGA,
+  estadoDoComprovante,
+  expiracaoLegivel,
+  linkPublicoEntrega,
+} from "@/lib/delivery-receipt";
+import { registrarEntregaAction } from "../entrega-actions";
+import LinkEntrega from "@/components/LinkEntrega";
 import { checkReservationConflicts, compositionDrift, holdWindow, reservationPhysicalUsage } from "@/lib/stock";
 import {
   CONTRACT_STATUS,
@@ -66,7 +76,7 @@ export default async function ReservaPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<AvailabilityParams & { erro?: string; aviso?: string }>;
+  searchParams: Promise<AvailabilityParams & { erro?: string; aviso?: string; entrega_token?: string }>;
 }) {
   /* company_id vem SEMPRE do contexto autenticado (nunca fallback de tenant).
      A reserva-pai ja e carregada escopada; cada leitura abaixo repete o
@@ -77,7 +87,7 @@ export default async function ReservaPage({
   const cid = ctx.companyId;
   const { id } = await params;
   const sp = await searchParams;
-  const { erro, aviso } = sp;
+  const { erro, aviso, entrega_token } = sp;
 
   /*
    * Onda 1 — nada aqui depende da ordem.
@@ -214,6 +224,22 @@ export default async function ReservaPage({
     })(),
     regraAtual(),
   ]);
+
+  /*
+   * Comprovante Digital de Entrega: documento INDEPENDENTE do contrato. Lido
+   * aqui so para acompanhamento — nenhuma acao desta secao toca status
+   * financeiro, pagamentos, adiantamentos, saldo ou quantidades contratadas.
+   */
+  const comprovantes = await comprovantesDaReserva(r.id, cid);
+  const comprovanteAtual = comprovantes[0] ?? null;
+  const estadoComprovante = estadoDoComprovante(comprovanteAtual);
+  const cabecalhos = await headers();
+  const host = cabecalhos.get("host") ?? "";
+  const linkEntrega =
+    entrega_token && comprovanteAtual && comprovanteAtual.status === "pendente"
+      ? linkPublicoEntrega(host, entrega_token)
+      : null;
+  const zapCliente = String(r.customer_whatsapp || r.customer_phone || "").replace(/\D/g, "");
 
   const { unidade } = regra;
   const adiantamentoAberto = adiantamentos.find((a: any) => a.status === "aberta");
@@ -1189,6 +1215,66 @@ export default async function ReservaPage({
           )}
         </Section>
         )}
+
+        <Section title="Comprovante de entrega">
+          <div id="comprovante-entrega" className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm text-stone-600">Conferência feita pelo cliente no recebimento.</span>
+              <Badge
+                tone={
+                  estadoComprovante === "confirmado"
+                    ? "verde"
+                    : estadoComprovante === "avaria" || estadoComprovante === "divergencia"
+                      ? "vermelho"
+                      : estadoComprovante === "nao_iniciado"
+                        ? "cinza"
+                        : "ambar"
+                }
+              >
+                {ESTADO_ENTREGA[estadoComprovante]}
+              </Badge>
+            </div>
+
+            {comprovanteAtual && (
+              <p className="text-xs text-stone-500">
+                Comprovante nº {String(comprovanteAtual.id).padStart(6, "0")} · gerado em{" "}
+                {dateUtcBR(comprovanteAtual.created_at)}
+                {expiracaoLegivel(comprovanteAtual)
+                  ? ` · link válido até ${dateBR(expiracaoLegivel(comprovanteAtual))}`
+                  : ""}
+                {comprovanteAtual.status === "confirmado" && comprovanteAtual.confirmed_at
+                  ? ` · confirmado em ${dateTimeBR(comprovanteAtual.confirmed_at)}`
+                  : ""}
+              </p>
+            )}
+
+            {linkEntrega && (
+              <LinkEntrega url={linkEntrega} whatsapp={zapCliente || null} reserva={r.number} />
+            )}
+
+            {comprovanteAtual?.status === "confirmado" && (
+              <Link
+                href={`/entregas/${comprovanteAtual.id}`}
+                className="inline-flex rounded-xl border border-nuvem-300 bg-white px-3 py-1.5 text-xs font-semibold text-marca-600"
+              >
+                Ver comprovante confirmado
+              </Link>
+            )}
+
+            {r.status !== "cancelada" && (
+              <form action={registrarEntregaAction} className="pt-1">
+                <input type="hidden" name="reservation_id" value={r.id} />
+                <SubmitButton variant="secundario" className="px-3 py-1.5 text-xs">
+                  {comprovanteAtual ? "Gerar novo link de entrega" : "Registrar entrega"}
+                </SubmitButton>
+              </form>
+            )}
+            <p className="text-xs text-stone-500">
+              Documento separado do contrato. A confirmação (ou a ausência dela) não altera pagamentos, saldo,
+              adiantamentos ou o status contratual.
+            </p>
+          </div>
+        </Section>
 
         <Section title="Mensagens de WhatsApp">
           {r.customer_whatsapp || r.customer_phone ? (
