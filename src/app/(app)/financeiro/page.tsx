@@ -4,7 +4,7 @@ import { requireModule } from "@/lib/auth";
 import { ehAdmin } from "@/lib/roles";
 import { ACTIVE_STATUSES, PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from "@/lib/domain";
 import { dateBR, endOfMonth, money, startOfMonth, today } from "@/lib/format";
-import { Alerta, Badge, Card, Empty, PageHeader, Section, Stat } from "@/components/ui";
+import { Alerta, Badge, Card, Empty, LinkButton, PageHeader, Section, Stat } from "@/components/ui";
 import { Tabs } from "@/components/List";
 import { listarEntries, totaisEntries } from "@/lib/receber";
 import { novoGrupoTransferencia, SQL_NAO_TRANSFERENCIA, situacaoParcela } from "@/lib/financeiro";
@@ -14,9 +14,22 @@ import { receberParcela } from "./receber-actions";
 import { payEntry } from "../compras/actions";
 import { SubmitButton } from "@/components/SubmitButton";
 import MoneyInput from "@/components/MoneyInput";
-import { addExpense, createPurpose, deleteExpense, finalidadesDisponiveis } from "./actions";
+import {
+  addExpense,
+  addIncome,
+  createPurpose,
+  deleteExpense,
+  editarEntrada,
+  editarSaida,
+  estornarEntrada,
+  excluirEntrada,
+  finalidadesDisponiveis,
+} from "./actions";
 import { cancelarPagarManual, criarPagarManual } from "./pagar-actions";
 import NovoPagarForm from "./NovoPagarForm";
+import ContasExtrato from "./ContasExtrato";
+import { categoriasEntrada, motivoNaoIndependente, separarNotas } from "@/lib/lancamentos";
+import { extratoDaConta, resumoContas } from "@/lib/extrato";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +38,18 @@ const ACTIVE = ACTIVE_STATUSES.map((s) => `'${s}'`).join(",");
 export default async function FinanceiroPage({
   searchParams,
 }: {
-  searchParams: Promise<{ aba?: string; de?: string; ate?: string; erro?: string; ok?: string; nova?: string }>;
+  searchParams: Promise<{
+    aba?: string;
+    de?: string;
+    ate?: string;
+    erro?: string;
+    ok?: string;
+    nova?: string;
+    conta?: string;
+    tipo?: string;
+    cat?: string;
+    q?: string;
+  }>;
 }) {
   /* company_id vem SEMPRE do contexto autenticado (nunca fallback de tenant):
      cada leitura abaixo carrega a clausula de empresa na primeira posicao. */
@@ -91,6 +115,21 @@ export default async function FinanceiroPage({
 
   /* Aba Transferências: lista, extrato por conta e token de idempotência.
      Carregado só quando a aba é aberta — os demais módulos não pagam o custo. */
+  /* Contas + extrato: os cartões de saldo são leves (uma consulta) e alimentam
+     também o indicador "Saldo das contas" do topo. O extrato só é montado
+     quando uma conta é selecionada. */
+  const { contas: contasResumo, semConta } = await resumoContas(cid, de, ate);
+  const totalSaldoContas = contasResumo.reduce((s, c) => s + c.saldoCents, 0);
+  const contaSelecionada = aba === "contas" ? Number(sp.conta) || 0 : 0;
+  const tipoExtrato = sp.tipo === "entrada" || sp.tipo === "saida" || sp.tipo === "transferencia" ? sp.tipo : "todas";
+  const extrato = contaSelecionada
+    ? await extratoDaConta(
+        { contaId: contaSelecionada, de, ate, tipo: tipoExtrato, categoria: sp.cat, busca: sp.q },
+        cid,
+      )
+    : null;
+  const categoriasDeEntrada = await categoriasEntrada(cid);
+
   const transfers = aba === "transferencias" ? await listarTransferencias(cid, 200) : [];
   const contasTransferencia =
     aba === "transferencias"
@@ -163,7 +202,23 @@ export default async function FinanceiroPage({
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Financeiro" subtitle={`${dateBR(de)} até ${dateBR(ate)}`} />
+      <PageHeader
+        title="Financeiro"
+        subtitle={`${dateBR(de)} até ${dateBR(ate)} · ${money(totalSaldoContas)} disponíveis nas contas`}
+        action={
+          <>
+            <LinkButton href={`/financeiro?aba=entradas&de=${de}&ate=${ate}#nova-entrada`} variant="sucesso">
+              + Nova entrada
+            </LinkButton>
+            <LinkButton href={`/financeiro?aba=saidas&de=${de}&ate=${ate}#nova-saida`} variant="perigo">
+              − Nova saída
+            </LinkButton>
+            <LinkButton href={`/financeiro?aba=transferencias&de=${de}&ate=${ate}#transferir`} variant="secundario">
+              ⇄ Transferir
+            </LinkButton>
+          </>
+        }
+      />
 
       {sp.erro && <Alerta tone="vermelho" title="Não foi lançado">{sp.erro}</Alerta>}
       {sp.ok && <Alerta tone="verde" title="Pronto">{sp.ok}</Alerta>}
@@ -183,16 +238,35 @@ export default async function FinanceiroPage({
         </form>
       </Card>
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <Stat label="Entradas" value={money(totalEntradas)} tone="verde" />
-        <Stat label="Saídas" value={money(totalSaidas)} tone="vermelho" />
-        <Stat label="Resultado" value={money(totalEntradas - totalSaidas)} tone={totalEntradas - totalSaidas >= 0 ? "verde" : "vermelho"} />
-        <Stat label="A receber (total)" value={money(totalReceber)} tone={totalReceber > 0 ? "vermelho" : "verde"} />
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        <Stat
+          label="Saldo das contas"
+          value={money(totalSaldoContas)}
+          tone={totalSaldoContas < 0 ? "vermelho" : "verde"}
+          href={`/financeiro?aba=contas&de=${de}&ate=${ate}`}
+          hint={`${contasResumo.length} conta(s)`}
+        />
+        <Stat label="Entradas" value={money(totalEntradas)} tone="verde" hint="recebido no período" />
+        <Stat label="Saídas" value={money(totalSaidas)} tone="vermelho" hint="pago no período" />
+        <Stat
+          label="Resultado"
+          value={money(totalEntradas - totalSaidas)}
+          tone={totalEntradas - totalSaidas >= 0 ? "verde" : "vermelho"}
+          hint="entradas − saídas"
+        />
+        <Stat label="A receber" value={money(totalReceber)} tone={totalReceber > 0 ? "vermelho" : "verde"} hint="previsto, não é caixa" />
+        <Stat
+          label="A pagar"
+          value={money(totPagar.saldo)}
+          tone={totPagar.saldo > 0 ? "vermelho" : "verde"}
+          hint={totPagar.atrasado > 0 ? `${money(totPagar.atrasado)} vencido` : "previsto, não é caixa"}
+        />
       </div>
 
       <Tabs
         items={[
           { value: "resumo", label: "Resumo" },
+          { value: "contas", label: "Contas e extrato", count: contasResumo.length },
           { value: "entradas", label: "Entradas", count: entradas.length },
           { value: "saidas", label: "Saídas", count: saidas.length },
           { value: "transferencias", label: "Transferências", count: transfers.length },
@@ -244,42 +318,232 @@ export default async function FinanceiroPage({
         </div>
       )}
 
+      {aba === "contas" && (
+        <ContasExtrato
+          contas={contasResumo}
+          extrato={extrato}
+          semConta={semConta}
+          de={de}
+          ate={ate}
+          admin={ehAdmin(user.role)}
+          categoriasEntrada={categoriasDeEntrada}
+          categoriasSaida={finalidades}
+          contasAtivas={contasAtivas}
+          hoje={today()}
+          tipoAtual={tipoExtrato}
+          catAtual={sp.cat ?? "todas"}
+          qAtual={sp.q ?? ""}
+        />
+      )}
+
       {aba === "entradas" && (
-        <Section title={`Entradas (${entradas.length})`}>
-          {entradas.length === 0 ? (
-            <Empty>Nenhuma entrada no período.</Empty>
-          ) : (
-            <ul className="divide-y divide-nuvem-200">
-              {entradas.map((e) => (
-                <li key={e.id} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-tinta-900">
-                      {e.customer_name ?? e.notes ?? "Entrada"}
-                    </p>
-                    <p className="text-xs text-stone-500">
-                      {dateBR(e.paid_at)} · {PAYMENT_METHOD_LABEL[e.method] ?? e.method}
-                      {e.reservation_number ? ` · ` : ""}
-                      {e.reservation_number && (
-                        <Link href={`/reservas/${e.reservation_id}`} className="text-marca-600">
-                          {e.reservation_number}
-                        </Link>
+        <div className="space-y-4">
+          <Section title="Nova entrada" action={<span className="text-xs text-stone-500">sem vínculo com reserva</span>}>
+            <form action={addIncome} id="nova-entrada" className="grid grid-cols-2 gap-2 scroll-mt-20">
+              <input type="hidden" name="aba" value="entradas" />
+              <input type="hidden" name="de" value={de} />
+              <input type="hidden" name="ate" value={ate} />
+              <input
+                name="descricao"
+                placeholder="Descrição (ex.: aporte dos sócios) *"
+                maxLength={120}
+                required
+                className="campo col-span-2"
+              />
+              <MoneyInput name="amount" placeholder="Valor (R$)" required className="campo" aria-label="Valor" />
+              <input name="paid_at" type="date" defaultValue={today()} className="campo" aria-label="Data da movimentação" />
+              <select name="category" defaultValue={categoriasDeEntrada[0]} className="campo" aria-label="Categoria">
+                {categoriasDeEntrada.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <select name="method" className="campo" aria-label="Forma de recebimento">
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m} value={m}>
+                    {PAYMENT_METHOD_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+              <label className="col-span-2 block">
+                <span className="rotulo">Conta de destino</span>
+                <select
+                  name="account_id"
+                  defaultValue={contasAtivas.length === 1 ? String(contasAtivas[0].id) : ""}
+                  className="campo"
+                >
+                  <option value="">Sem conta (fora das contas cadastradas)</option>
+                  {contasAtivas.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <input name="observacao" placeholder="Observação (opcional)" maxLength={120} className="campo col-span-2" />
+              <div className="col-span-2">
+                <SubmitButton variant="sucesso" className="w-full">
+                  Lançar entrada
+                </SubmitButton>
+              </div>
+            </form>
+            <p className="mt-2 text-xs text-stone-500">
+              Entrada independente de locação: entra no caixa e no saldo da conta escolhida, sem alterar reservas,
+              contratos ou faturamento.
+            </p>
+          </Section>
+
+          <Section title={`Entradas (${entradas.length})`}>
+            {entradas.length === 0 ? (
+              <Empty>Nenhuma entrada no período. Use o formulário acima para lançar a primeira.</Empty>
+            ) : (
+              <ul className="divide-y divide-nuvem-200">
+                {entradas.map((e) => {
+                  const independente = motivoNaoIndependente(e) === null;
+                  const categoriasDoFormulario = categoriasDeEntrada.includes(e.category)
+                    ? categoriasDeEntrada
+                    : e.category
+                      ? [e.category, ...categoriasDeEntrada]
+                      : categoriasDeEntrada;
+                  return (
+                    <li key={e.id} className="py-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-tinta-900">
+                            {e.customer_name ?? e.notes ?? "Entrada"}
+                          </p>
+                          <p className="text-xs text-stone-500">
+                            {dateBR(e.paid_at)} · {PAYMENT_METHOD_LABEL[e.method] ?? e.method}
+                            {e.category ? ` · ${e.category}` : ""}
+                            {e.reservation_number ? ` · ` : ""}
+                            {e.reservation_number && (
+                              <Link href={`/reservas/${e.reservation_id}`} className="text-marca-600">
+                                {e.reservation_number}
+                              </Link>
+                            )}
+                            {e.freight_number ? ` · ${e.freight_number}` : ""}
+                            {e.account_id ? ` · ${nomesContas.get(e.account_id) ?? "conta removida"}` : " · sem conta"}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-bold text-emerald-600">{money(e.amount_cents)}</span>
+                      </div>
+
+                      {independente && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer text-xs font-semibold text-marca-600">
+                            Corrigir lançamento
+                          </summary>
+                          <form action={editarEntrada} className="mt-2 grid grid-cols-2 gap-2 rounded-xl border border-nuvem-300 bg-white p-2">
+                            <input type="hidden" name="id" value={e.id} />
+                            <input type="hidden" name="aba" value="entradas" />
+                            <input type="hidden" name="de" value={de} />
+                            <input type="hidden" name="ate" value={ate} />
+                            <input
+                              name="descricao"
+                              defaultValue={separarNotas(e.notes).descricao}
+                              placeholder="Descrição *"
+                              maxLength={120}
+                              required
+                              className="campo col-span-2"
+                            />
+                            <MoneyInput name="amount" defaultCents={e.amount_cents} className="campo" aria-label="Valor" />
+                            <input
+                              name="date"
+                              type="date"
+                              defaultValue={String(e.paid_at).slice(0, 10)}
+                              className="campo"
+                              aria-label="Data"
+                            />
+                            <select name="category" defaultValue={e.category ?? categoriasDoFormulario[0]} className="campo">
+                              {categoriasDoFormulario.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </select>
+                            <select name="method" defaultValue={e.method} className="campo">
+                              {PAYMENT_METHODS.map((m) => (
+                                <option key={m} value={m}>
+                                  {PAYMENT_METHOD_LABEL[m]}
+                                </option>
+                              ))}
+                            </select>
+                            <select name="account_id" defaultValue={e.account_id ?? ""} className="campo col-span-2">
+                              <option value="">Sem conta</option>
+                              {/* conta desativada continua na lista: editar a descrição
+                                  não pode jogar o lançamento para "sem conta" */}
+                              {e.account_id && !contasAtivas.some((c) => c.id === e.account_id) && (
+                                <option value={e.account_id}>{nomesContas.get(e.account_id) ?? "Conta atual"}</option>
+                              )}
+                              {contasAtivas.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              name="observacao"
+                              defaultValue={separarNotas(e.notes).observacao}
+                              placeholder="Observação"
+                              maxLength={120}
+                              className="campo col-span-2"
+                            />
+                            <SubmitButton variant="secundario" className="col-span-2 w-full">
+                              Salvar alteração
+                            </SubmitButton>
+                          </form>
+                        </details>
                       )}
-                      {e.freight_number ? ` · ${e.freight_number}` : ""}
-                      {e.account_id ? ` · ${nomesContas.get(e.account_id) ?? "conta removida"}` : " · sem conta"}
-                    </p>
-                  </div>
-                  <span className="shrink-0 font-bold text-emerald-600">{money(e.amount_cents)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
+
+                      {ehAdmin(user.role) && independente && (
+                        <div className="mt-1 flex flex-wrap gap-2">
+                          <form action={excluirEntrada}>
+                            <input type="hidden" name="id" value={e.id} />
+                            <input type="hidden" name="aba" value="entradas" />
+                            <input type="hidden" name="de" value={de} />
+                            <input type="hidden" name="ate" value={ate} />
+                            <SubmitButton
+                              variant="perigo"
+                              confirm={`Excluir a entrada de ${money(e.amount_cents)}? Ela sai do extrato e o saldo é recalculado.`}
+                              className="px-2 py-1 text-xs"
+                            >
+                              Excluir
+                            </SubmitButton>
+                          </form>
+                          <form action={estornarEntrada}>
+                            <input type="hidden" name="payment_id" value={e.id} />
+                            <input type="hidden" name="aba" value="entradas" />
+                            <input type="hidden" name="de" value={de} />
+                            <input type="hidden" name="ate" value={ate} />
+                            <SubmitButton
+                              variant="secundario"
+                              confirm="Estornar este recebimento? A devolução entra como linha negativa e o original continua no histórico."
+                              className="px-2 py-1 text-xs"
+                            >
+                              Estornar
+                            </SubmitButton>
+                          </form>
+                        </div>
+                      )}
+                      {!independente && (
+                        <p className="mt-1 text-xs text-stone-400">
+                          Lançamento com origem em outro módulo — correção e exclusão pela origem.
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Section>
+        </div>
       )}
 
       {aba === "saidas" && (
         <div className="space-y-4">
           <Section title="Lançar Saída">
-            <form action={addExpense} className="grid grid-cols-2 gap-2">
+            <form action={addExpense} id="nova-saida" className="grid grid-cols-2 gap-2 scroll-mt-20">
               {/* o periodo viaja junto para o lancamento voltar para a mesma tela */}
               <input type="hidden" name="aba" value="saidas" />
               <input type="hidden" name="de" value={de} />
@@ -357,32 +621,118 @@ export default async function FinanceiroPage({
               <Empty>Nenhuma saída no período.</Empty>
             ) : (
               <ul className="divide-y divide-nuvem-200">
-                {saidas.map((e) => (
-                  <li key={e.id} className="flex items-center justify-between gap-3 py-2.5">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-tinta-900">
-                        {e.category}
-                        {e.description ? ` · ${e.description}` : ""}
-                      </p>
-                      <p className="text-xs text-stone-500">
-                        {dateBR(e.date)} · {PAYMENT_METHOD_LABEL[e.method] ?? e.method}
-                        {e.reservation_number ? ` · ${e.reservation_number}` : ""}
-                        {e.account_id ? ` · ${nomesContas.get(e.account_id) ?? "conta removida"}` : " · sem conta"}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="font-bold text-red-600">{money(e.amount_cents)}</span>
-                      {ehAdmin(user.role) && (
-                        <form action={deleteExpense}>
-                          <input type="hidden" name="id" value={e.id} />
-                          <SubmitButton variant="perigo" confirm="Remover esta saída?" className="px-2 py-1 text-xs">
-                            x
-                          </SubmitButton>
-                        </form>
+                {saidas.map((e) => {
+                  const editavel = e.amount_cents > 0 && e.status !== "estorno";
+                  const { descricao, observacao } = separarNotas(e.description);
+                  const categoriasDoFormulario = finalidades.includes(e.category)
+                    ? finalidades
+                    : e.category
+                      ? [e.category, ...finalidades]
+                      : finalidades;
+                  return (
+                    <li key={e.id} className="py-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-tinta-900">
+                            {e.category}
+                            {descricao ? ` · ${descricao}` : ""}
+                          </p>
+                          <p className="text-xs text-stone-500">
+                            {dateBR(e.date)} · {PAYMENT_METHOD_LABEL[e.method] ?? e.method}
+                            {e.status === "estorno" ? " · estorno" : ""}
+                            {e.reservation_number ? ` · ${e.reservation_number}` : ""}
+                            {e.account_id ? ` · ${nomesContas.get(e.account_id) ?? "conta removida"}` : " · sem conta"}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="font-bold text-red-600">{money(e.amount_cents)}</span>
+                          {ehAdmin(user.role) && editavel && (
+                            <form action={deleteExpense}>
+                              <input type="hidden" name="id" value={e.id} />
+                              <input type="hidden" name="aba" value="saidas" />
+                              <input type="hidden" name="de" value={de} />
+                              <input type="hidden" name="ate" value={ate} />
+                              <SubmitButton
+                                variant="perigo"
+                                confirm="Remover esta saída? Se ela for a baixa de uma conta a pagar, a parcela volta a ficar em aberto."
+                                className="px-2 py-1 text-xs"
+                              >
+                                x
+                              </SubmitButton>
+                            </form>
+                          )}
+                        </div>
+                      </div>
+
+                      {editavel && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer text-xs font-semibold text-marca-600">
+                            Corrigir lançamento
+                          </summary>
+                          <form action={editarSaida} className="mt-2 grid grid-cols-2 gap-2 rounded-xl border border-nuvem-300 bg-white p-2">
+                            <input type="hidden" name="id" value={e.id} />
+                            <input type="hidden" name="aba" value="saidas" />
+                            <input type="hidden" name="de" value={de} />
+                            <input type="hidden" name="ate" value={ate} />
+                            <input
+                              name="descricao"
+                              defaultValue={descricao}
+                              placeholder="Descrição *"
+                              maxLength={120}
+                              required
+                              className="campo col-span-2"
+                            />
+                            <MoneyInput name="amount" defaultCents={e.amount_cents} className="campo" aria-label="Valor" />
+                            <input
+                              name="date"
+                              type="date"
+                              defaultValue={String(e.date).slice(0, 10)}
+                              className="campo"
+                              aria-label="Data"
+                            />
+                            <select name="category" defaultValue={e.category ?? categoriasDoFormulario[0]} className="campo">
+                              {categoriasDoFormulario.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </select>
+                            <select name="method" defaultValue={e.method} className="campo">
+                              {PAYMENT_METHODS.map((m) => (
+                                <option key={m} value={m}>
+                                  {PAYMENT_METHOD_LABEL[m]}
+                                </option>
+                              ))}
+                            </select>
+                            <select name="account_id" defaultValue={e.account_id ?? ""} className="campo col-span-2">
+                              <option value="">Sem conta</option>
+                              {/* conta desativada continua na lista: editar a descrição
+                                  não pode jogar o lançamento para "sem conta" */}
+                              {e.account_id && !contasAtivas.some((c) => c.id === e.account_id) && (
+                                <option value={e.account_id}>{nomesContas.get(e.account_id) ?? "Conta atual"}</option>
+                              )}
+                              {contasAtivas.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              name="observacao"
+                              defaultValue={observacao}
+                              placeholder="Observação"
+                              maxLength={120}
+                              className="campo col-span-2"
+                            />
+                            <SubmitButton variant="secundario" className="col-span-2 w-full">
+                              Salvar alteração
+                            </SubmitButton>
+                          </form>
+                        </details>
                       )}
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Section>
@@ -399,7 +749,7 @@ export default async function FinanceiroPage({
             {contasTransferencia.filter((c) => c.active).length < 2 ? (
               <Empty>Cadastre ao menos duas contas ativas para transferir. O cadastro fica em Configurações › Contas.</Empty>
             ) : (
-              <form action={transferirValor} className="grid grid-cols-2 gap-2">
+              <form action={transferirValor} id="transferir" className="grid grid-cols-2 gap-2 scroll-mt-20">
                 <input type="hidden" name="aba" value="transferencias" />
                 <input type="hidden" name="de" value={de} />
                 <input type="hidden" name="ate" value={ate} />

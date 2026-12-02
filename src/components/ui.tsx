@@ -152,14 +152,22 @@ export function Stat({
   tone?: Tone;
   icon?: ReactNode;
 }) {
+  /*
+   * O valor acompanha a LARGURA DO CARTAO (@container + cqw): um valor em
+   * reais e uma palavra so, porque o Intl poe espaco NAO separavel (U+00A0)
+   * depois de "R$" — ele nao quebra linha e, em tamanho fixo, vazava para
+   * fora do cartao nas grades de 6 colunas (ex.: "R$ 216.672,23" precisa de
+   * 160px num cartao de 147px). Com clamp o numero encolhe ate caber; em
+   * cartao largo ele para no mesmo 1.5rem de antes, sem mudar o desenho.
+   */
   const body = (
-    <div className="cartao h-full p-3 transition hover:border-marca-300 sm:p-4">
+    <div className="cartao @container h-full p-3 transition hover:border-marca-300 sm:p-4">
       <div className="flex items-start justify-between gap-2">
         <p className="text-[0.7rem] font-semibold uppercase leading-tight tracking-wide text-stone-500">{label}</p>
         {icon && <span className="text-base leading-none">{icon}</span>}
       </div>
       <p
-        className={`mt-1.5 text-xl font-bold leading-tight sm:text-2xl ${
+        className={`mt-1.5 text-[clamp(1rem,8cqw,1.5rem)] font-bold leading-tight [overflow-wrap:anywhere] ${
           tone === "vermelho" ? "text-red-600" : tone === "verde" ? "text-emerald-600" : "text-tinta-900"
         }`}
       >
