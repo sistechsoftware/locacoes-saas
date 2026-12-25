@@ -34,6 +34,7 @@ export const NAV: NavItem[] = [
   { href: "/fidelidade", label: "Fidelidade", icon: "clientes" },
   { href: "/aniversarios", label: "Aniversariantes", icon: "agenda" },
   { href: "/financeiro", label: "Financeiro", icon: "financeiro" },
+  { href: "/fiscal", label: "Fiscal", icon: "fiscal" },
   { href: "/faturamento", label: "Assinatura", icon: "assinatura" },
   { href: "/compras", label: "Compras", icon: "estoque" },
   { href: "/contratos", label: "Contratos", icon: "contratos" },
@@ -181,6 +182,7 @@ export const NAV_GRUPOS: NavGroup[] = [
     titulo: "Gestão",
     itens: [
       { href: "/financeiro", label: "Financeiro", icon: "financeiro" },
+      { href: "/fiscal", label: "Fiscal", icon: "fiscal" },
       { href: "/faturamento", label: "Assinatura", icon: "assinatura" },
       { href: "/relatorios", label: "Relatórios", icon: "relatorios" },
       { href: "/historico", label: "Histórico", icon: "historico" },
