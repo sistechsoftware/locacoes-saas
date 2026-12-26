@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -9,7 +10,11 @@ import { rotuloOu } from "@/lib/operacao";
 import { quoteItems } from "@/lib/reservations";
 import { QUOTE_STATUS, statusLabel } from "@/lib/domain";
 import { dateBR, dateUtcBR, docBR, money, phoneBR, timeBR } from "@/lib/format";
-import { rotuloDesconto } from "@/lib/desconto";
+import {
+  itemFinanceiro,
+  linhasServicoDocumento,
+  resumoFinanceiroDocumento,
+} from "@/lib/documento-financeiro";
 import { rotuloExtensao } from "@/lib/hora-extra";
 import PrintButton from "@/app/(app)/contratos/[id]/PrintButton";
 
@@ -64,20 +69,13 @@ export default async function OrcamentoImprimirPage({ params }: { params: Promis
   const enderecoEvento = [q.address, q.district, q.city].filter(Boolean).join(", ");
   const contatoEmpresa = [phoneBR(s.company_phone), s.company_email].filter(Boolean).join(" - ");
 
-  // linhas de servico so aparecem quando tem valor
-  const servicos = [
-    {
-      rotulo: `Frete (${operacao.rotulos.operacao_inicio.toLowerCase()} e ${operacao.rotulos.operacao_fim.toLowerCase()})`,
-      valor: q.freight_cents,
-    },
-    { rotulo: "Montagem", valor: q.assembly_cents },
-    { rotulo: "Desmontagem", valor: q.disassembly_cents },
-    { rotulo: "Outros serviços", valor: q.other_cents },
-    { rotulo: `Extensão de retirada ${rotuloExtensao(q.extension_minutes)}`, valor: q.extension_cents },
-  ].filter((l) => l.valor > 0);
-
-  const temDesconto = q.discount_cents > 0;
-  const subtotal = q.items_cents + servicos.reduce((soma, l) => soma + l.valor, 0);
+  // linhas de servico so aparecem quando tem valor; composicao financeira
+  // compartilhada com o PDF da reserva (lib/documento-financeiro)
+  const servicos = linhasServicoDocumento(q, {
+    frete: `Frete (${operacao.rotulos.operacao_inicio.toLowerCase()} e ${operacao.rotulos.operacao_fim.toLowerCase()})`,
+    extensao: `Extensão de retirada ${rotuloExtensao(q.extension_minutes)}`,
+  });
+  const resumo = resumoFinanceiroDocumento(q, itens);
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -169,17 +167,39 @@ export default async function OrcamentoImprimirPage({ params }: { params: Promis
                 </tr>
               </thead>
               <tbody>
-                {itens.map((i: any) => (
-                  <tr key={i.id} className="border-b border-nuvem-200">
-                    <td className="px-2 py-2">
-                      {i.product_name}
-                      {i.pricing_mode === "diaria" && i.period_qty > 1 ? ` · ${i.period_qty} diárias` : ""}
-                    </td>
-                    <td className="px-2 py-2 text-right">{i.qty}</td>
-                    <td className="px-2 py-2 text-right">{money(i.unit_price_cents)}</td>
-                    <td className="px-2 py-2 text-right font-semibold">{money(i.subtotal_cents)}</td>
-                  </tr>
-                ))}
+                {itens.map((i: any) => {
+                  const fin = itemFinanceiro(i);
+                  return (
+                    <Fragment key={i.id}>
+                      <tr className={fin.temDesconto ? "" : "border-b border-nuvem-200"}>
+                        <td className="px-2 py-2">
+                          {i.product_name}
+                          {i.pricing_mode === "diaria" && i.period_qty > 1 ? ` · ${i.period_qty} diárias` : ""}
+                        </td>
+                        <td className="px-2 py-2 text-right">{i.qty}</td>
+                        <td className="px-2 py-2 text-right">{money(i.unit_price_cents)}</td>
+                        <td className="px-2 py-2 text-right font-semibold">{money(fin.valorFinalCents)}</td>
+                      </tr>
+                      {fin.temDesconto && (
+                        <tr className="border-b border-nuvem-200 bg-nuvem-100/60 text-xs text-stone-600">
+                          <td className="px-2 pb-2 pt-0" colSpan={4}>
+                            <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-0.5 text-right">
+                              <span>
+                                Valor original: <b className="font-semibold text-tinta-900">{money(fin.valorOriginalCents)}</b>
+                              </span>
+                              <span>
+                                Desconto: <b className="font-semibold text-emerald-700">- {fin.descontoRotulo}</b>
+                              </span>
+                              <span>
+                                Valor final: <b className="font-semibold text-tinta-900">{money(fin.valorFinalCents)}</b>
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
                 {servicos.map((l) => (
                   <tr key={l.rotulo} className="border-b border-nuvem-200">
                     <td className="px-2 py-2" colSpan={3}>
@@ -196,15 +216,20 @@ export default async function OrcamentoImprimirPage({ params }: { params: Promis
         {/* totais */}
         <section className="mt-4 flex justify-end">
           <div className="w-full max-w-xs text-sm">
-            {temDesconto && (
+            {resumo.temDescontoGeral && (
               <>
-                <Linha rotulo="Subtotal" valor={money(subtotal)} />
-                <Linha rotulo="Desconto" valor={`- ${rotuloDesconto(q.discount_cents, q.discount_expr)}`} />
+                <Linha rotulo="Subtotal" valor={money(resumo.subtotalCents)} />
+                {resumo.temDescontoItens && (
+                  <p className="border-b border-nuvem-200 py-1 text-right text-[0.7rem] text-stone-500">
+                    Descontos dos itens já aplicados no subtotal
+                  </p>
+                )}
+                <Linha rotulo="Desconto geral" valor={`- ${resumo.descontoGeralRotulo}`} />
               </>
             )}
             <div className="mt-1 flex items-center justify-between rounded-lg bg-marca-600 px-3 py-2.5 text-white">
               <span className="text-xs font-bold uppercase tracking-wide">Total do Orçamento</span>
-              <span className="text-lg font-black">{money(q.total_cents)}</span>
+              <span className="text-lg font-black">{money(resumo.totalCents)}</span>
             </div>
           </div>
         </section>
