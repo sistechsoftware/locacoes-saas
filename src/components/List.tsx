@@ -136,16 +136,22 @@ export function ListRow({
   const linha = (
     <Link
       href={href}
-      className={`flex items-center gap-3 p-3 transition ${body ? "" : "cartao hover:border-marca-300"}`}
+      className={`block p-3 transition ${body ? "" : "cartao hover:border-marca-300"}`}
     >
-      <div className="min-w-0 flex-1">
-        {badges && <div className="mb-1 flex flex-wrap gap-1.5">{badges}</div>}
-        <p className="truncate text-sm font-bold text-tinta-900">{title}</p>
-        {subtitle && <p className="truncate text-xs text-stone-600">{subtitle}</p>}
-        {meta && <p className="truncate text-xs text-stone-400">{meta}</p>}
+      {/* linha propria e largura total: os badges ficam lado a lado em vez de
+          empilhar na coluna do titulo; overflow-x so entra se nao couber */}
+      {badges && (
+        <div className="mb-1 flex flex-nowrap items-center gap-1.5 overflow-x-auto">{badges}</div>
+      )}
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-bold text-tinta-900">{title}</p>
+          {subtitle && <p className="truncate text-xs text-stone-600">{subtitle}</p>}
+          {meta && <p className="truncate text-xs text-stone-400">{meta}</p>}
+        </div>
+        {right && <div className="shrink-0 text-right">{right}</div>}
+        <Icon name="seta" className="h-4 w-4 shrink-0 text-stone-300" />
       </div>
-      {right && <div className="shrink-0 text-right">{right}</div>}
-      <Icon name="seta" className="h-4 w-4 shrink-0 text-stone-300" />
     </Link>
   );
   if (!body) return linha;
