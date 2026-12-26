@@ -93,6 +93,17 @@ export const CONTRACT_STATUS: StatusDef[] = [
   { value: "cancelado", label: "Cancelado", tone: "vermelho" },
 ];
 
+/* --------------------- situacao do contrato da reserva --------------- */
+
+export type ContractSituation = "nao_gerado" | "aguardando" | "assinado";
+
+/** Situacao do contrato exibida nos cards da tela Reservas. */
+export const CONTRACT_SITUATION: StatusDef[] = [
+  { value: "nao_gerado", label: "Contrato não gerado", tone: "cinza" },
+  { value: "aguardando", label: "Aguardando assinatura", tone: "ambar" },
+  { value: "assinado", label: "Contrato assinado", tone: "verde" },
+];
+
 /* ------------------------------ caucao ------------------------------ */
 
 export const DEPOSIT_STATUS: StatusDef[] = [

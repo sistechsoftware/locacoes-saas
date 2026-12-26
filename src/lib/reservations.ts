@@ -1,6 +1,7 @@
 import "server-only";
 import { all, insert, one, run, scalar } from "./db";
 import { stamp } from "./stock";
+import type { ContractSituation } from "./domain";
 
 /**
  * Escopo de empresa das leituras de reserva.
@@ -204,6 +205,107 @@ export const RESERVATION_SELECT = `
          (SELECT ct.status FROM contracts ct WHERE ct.reservation_id = r.id AND ct.status <> 'cancelado' ORDER BY ct.id DESC LIMIT 1) AS contract_status
     FROM reservations r
     JOIN customers c ON c.id = r.customer_id`;
+
+/* ------------------------------------------------------------------ */
+/* Situacao do contrato nos cards da reserva                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Contrato vigente da reserva: o mais recente nao cancelado e nao substituido.
+ * E a mesma regra de ensureContract/substituirContrato: contrato revogado ou
+ * substituido nunca representa a versao atual da reserva.
+ */
+const contratoVigenteSql = (alias: string) => `EXISTS (
+  SELECT 1 FROM contracts vig
+   WHERE vig.reservation_id = ${alias}.id
+     AND vig.company_id = ${alias}.company_id
+     AND vig.status <> 'cancelado'
+     AND vig.superseded_by_id IS NULL
+)`;
+
+/**
+ * Contrato vigente com assinatura registrada no sistema.
+ *
+ * Assinado = contrato marcado como 'assinado' (signed_at preenchido no fluxo
+ * manual ou na assinatura digital) OU registro efetivo em contract_signatures
+ * com status 'assinado' e signed_at. Gerar, enviar, visualizar ou baixar o
+ * contrato nao cria nenhum desses registros.
+ */
+const contratoVigenteAssinadoSql = (alias: string) => `EXISTS (
+  SELECT 1 FROM contracts vig
+   WHERE vig.id = (
+           SELECT MAX(v2.id) FROM contracts v2
+            WHERE v2.reservation_id = ${alias}.id
+              AND v2.company_id = ${alias}.company_id
+              AND v2.status <> 'cancelado'
+              AND v2.superseded_by_id IS NULL
+         )
+     AND (vig.status = 'assinado'
+          OR vig.signed_at IS NOT NULL
+          OR EXISTS (SELECT 1 FROM contract_signatures sig
+                      WHERE sig.contract_id = vig.id
+                        AND sig.status = 'assinado'
+                        AND sig.signed_at IS NOT NULL))
+)`;
+
+/**
+ * Clausula WHERE do filtro por situacao do contrato (alias padrao: r).
+ * Devolve null para situacao vazia/invalida (sem filtro).
+ */
+export function contractSituationWhere(situacao: string, alias = "r"): string | null {
+  if (situacao === "nao_gerado") return `NOT ${contratoVigenteSql(alias)}`;
+  if (situacao === "assinado") return contratoVigenteAssinadoSql(alias);
+  if (situacao === "aguardando") {
+    return `(${contratoVigenteSql(alias)} AND NOT ${contratoVigenteAssinadoSql(alias)})`;
+  }
+  return null;
+}
+
+/**
+ * Situacao do contrato de varias reservas em UMA consulta (nunca uma por
+ * cartao). Reserva sem contrato vigente fica 'nao_gerado'; reserva com
+ * contrato vigente assinado fica 'assinado'; as demais ficam 'aguardando'.
+ */
+export async function contractSituationsForReservations(
+  ids: number[],
+  companyId?: number,
+): Promise<Map<number, ContractSituation>> {
+  const situacaoPorReserva = new Map<number, ContractSituation>();
+  if (ids.length === 0) return situacaoPorReserva;
+  const marcas = ids.map(() => "?").join(",");
+  const cid = await empresa(companyId);
+  const rows = await all<any>(
+    `SELECT ct.reservation_id, ct.status, ct.signed_at,
+            EXISTS (SELECT 1 FROM contract_signatures sig
+                     WHERE sig.contract_id = ct.id
+                       AND sig.status = 'assinado'
+                       AND sig.signed_at IS NOT NULL) AS assinado_digital
+       FROM contracts ct
+       JOIN reservations r ON r.id = ct.reservation_id AND r.company_id = ct.company_id
+      WHERE ct.company_id = ?
+        AND ct.reservation_id IN (${marcas})
+        AND ct.status <> 'cancelado'
+        AND ct.superseded_by_id IS NULL
+        AND ct.id = (
+              SELECT MAX(v2.id) FROM contracts v2
+               WHERE v2.reservation_id = ct.reservation_id
+                 AND v2.company_id = ct.company_id
+                 AND v2.status <> 'cancelado'
+                 AND v2.superseded_by_id IS NULL
+            )`,
+    [cid, ...ids],
+  );
+  const comContrato = new Set<number>();
+  for (const row of rows) {
+    comContrato.add(row.reservation_id);
+    const assinado = row.status === "assinado" || !!row.signed_at || !!row.assinado_digital;
+    situacaoPorReserva.set(row.reservation_id, assinado ? "assinado" : "aguardando");
+  }
+  for (const id of ids) {
+    if (!comContrato.has(id)) situacaoPorReserva.set(id, "nao_gerado");
+  }
+  return situacaoPorReserva;
+}
 
 /** Reserva por id, SEMPRE escopada pela empresa (companyId ausente = sessão/cron). */
 export async function getReservation(id: number, companyId?: number) {

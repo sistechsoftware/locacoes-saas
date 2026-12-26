@@ -72,25 +72,38 @@ export function Badge({
   tone = "cinza",
   children,
   className = "",
+  compact = false,
 }: {
   tone?: Tone;
   children: ReactNode;
   className?: string;
+  /** Tamanho reduzido para caber varios badges lado a lado em cartoes estreitos. */
+  compact?: boolean;
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold ${TONE_CLASS[tone]} ${className}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border font-semibold ${
+        compact ? "gap-1 px-1.5 py-0.5 text-[0.68rem] leading-tight" : "gap-1 px-2 py-0.5 text-xs"
+      } ${TONE_CLASS[tone]} ${className}`}
     >
       {children}
     </span>
   );
 }
 
-export function StatusBadge({ defs, value }: { defs: StatusDef[]; value: string }) {
+export function StatusBadge({
+  defs,
+  value,
+  compact = false,
+}: {
+  defs: StatusDef[];
+  value: string;
+  compact?: boolean;
+}) {
   const d = statusDef(defs, value);
   return (
-    <Badge tone={d.tone}>
-      <span className={`h-1.5 w-1.5 rounded-full ${TONE_DOT[d.tone]}`} />
+    <Badge tone={d.tone} compact={compact}>
+      <span className={`${compact ? "h-1 w-1" : "h-1.5 w-1.5"} shrink-0 rounded-full ${TONE_DOT[d.tone]}`} />
       {d.label}
     </Badge>
   );

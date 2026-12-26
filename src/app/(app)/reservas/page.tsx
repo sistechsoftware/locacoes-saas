@@ -1,7 +1,12 @@
 import { all, scalar } from "@/lib/db";
 import { requireModule } from "@/lib/auth";
-import { RESERVATION_SELECT, itemsForReservations } from "@/lib/reservations";
-import { RESERVATION_STATUS } from "@/lib/domain";
+import {
+  RESERVATION_SELECT,
+  contractSituationWhere,
+  contractSituationsForReservations,
+  itemsForReservations,
+} from "@/lib/reservations";
+import { CONTRACT_SITUATION, RESERVATION_STATUS } from "@/lib/domain";
 import { getOperacao } from "@/lib/operacao-db";
 import { statusReserva } from "@/lib/operacao";
 import { addDays, dateBR, money, startOfWeek, today } from "@/lib/format";
@@ -20,10 +25,16 @@ const PERIODOS = [
   { value: "passadas", label: "Passadas" },
 ];
 
+const FILTROS_CONTRATO = [
+  { value: "nao_gerado", label: "Sem contrato gerado" },
+  { value: "aguardando", label: "Aguardando assinatura" },
+  { value: "assinado", label: "Contrato assinado" },
+];
+
 export default async function ReservasPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; status?: string; periodo?: string; page?: string }>;
+  searchParams: Promise<{ q?: string; status?: string; periodo?: string; contrato?: string; page?: string }>;
 }) {
   /* company_id vem SEMPRE do contexto autenticado; e a primeira condicao
      do `where` dinamico, para o filtro de empresa nunca ficar de fora. */
@@ -36,6 +47,8 @@ export default async function ReservasPage({
   const q = (sp.q ?? "").trim();
   const status = sp.status ?? "";
   const periodo = sp.periodo ?? "todas";
+  const contratoRaw = sp.contrato ?? "";
+  const contrato = FILTROS_CONTRATO.some((c) => c.value === contratoRaw) ? contratoRaw : "";
   const page = Math.max(1, Number(sp.page ?? 1));
   const d0 = today();
 
@@ -64,6 +77,8 @@ export default async function ReservasPage({
     where.push("r.event_date < ?");
     params.push(d0);
   }
+  const situacaoContratoSql = contractSituationWhere(contrato);
+  if (situacaoContratoSql) where.push(situacaoContratoSql);
 
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const total = await scalar<number>(
@@ -75,10 +90,19 @@ export default async function ReservasPage({
     [...params, PER_PAGE, (page - 1) * PER_PAGE],
   );
 
-  // itens de todas as reservas da pagina em duas consultas, nao uma por cartao
-  const itensPorReserva = await itemsForReservations(rows.map((r) => r.id), cid);
+  // itens e situacao do contrato de todas as reservas da pagina em lote,
+  // nunca uma consulta por cartao
+  const idsDaPagina = rows.map((r) => r.id);
+  const [itensPorReserva, situacaoPorReserva] = await Promise.all([
+    itemsForReservations(idsDaPagina, cid),
+    contractSituationsForReservations(idsDaPagina, cid),
+  ]);
 
-  const base = `/reservas?${new URLSearchParams({ ...(q ? { q } : {}), ...(status ? { status } : {}) }).toString()}`;
+  const base = `/reservas?${new URLSearchParams({
+    ...(q ? { q } : {}),
+    ...(status ? { status } : {}),
+    ...(contrato ? { contrato } : {}),
+  }).toString()}`;
 
   return (
     <div className="space-y-4">
@@ -99,6 +123,14 @@ export default async function ReservasPage({
             </option>
           ))}
         </select>
+        <select name="contrato" defaultValue={contrato} className="campo min-w-[10rem] basis-40 sm:w-auto">
+          <option value="">Todos os contratos</option>
+          {FILTROS_CONTRATO.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+        </select>
       </SearchForm>
 
       <Tabs items={PERIODOS} current={periodo} base={base} param="periodo" />
@@ -115,9 +147,18 @@ export default async function ReservasPage({
                 href={`/reservas/${r.id}`}
                 badges={
                   <>
-                    <StatusBadge defs={STATUS_RESERVA} value={r.status} />
-                    {saldo > 0 && r.status !== "cancelada" && <Badge tone="vermelho">Saldo {money(saldo)}</Badge>}
-                    {saldo <= 0 && r.total_cents > 0 && <Badge tone="verde">Pago</Badge>}
+                    <StatusBadge defs={STATUS_RESERVA} value={r.status} compact />
+                    <StatusBadge defs={CONTRACT_SITUATION} value={situacaoPorReserva.get(r.id) ?? "nao_gerado"} compact />
+                    {saldo > 0 && r.status !== "cancelada" && (
+                      <Badge tone="vermelho" compact>
+                        Saldo {money(saldo)}
+                      </Badge>
+                    )}
+                    {saldo <= 0 && r.total_cents > 0 && (
+                      <Badge tone="verde" compact>
+                        Pago
+                      </Badge>
+                    )}
                   </>
                 }
                 title={`${r.number} - ${r.customer_name}`}
@@ -139,6 +180,7 @@ export default async function ReservasPage({
           `/reservas?${new URLSearchParams({
             ...(q ? { q } : {}),
             ...(status ? { status } : {}),
+            ...(contrato ? { contrato } : {}),
             periodo,
             page: String(p),
           }).toString()}`
