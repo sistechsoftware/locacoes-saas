@@ -45,7 +45,9 @@ export default async function ReservasPage({
   const STATUS_RESERVA = statusReserva(operacaoCfg, RESERVATION_STATUS);
   const sp = await searchParams;
   const q = (sp.q ?? "").trim();
-  const status = sp.status ?? "";
+  // Sem parametro na URL, a tela ja abre filtrada pelas reservas confirmadas.
+  // "Todos os status" envia status= vazio e mantem a lista sem filtro.
+  const status = sp.status ?? "confirmada";
   const periodo = sp.periodo ?? "todas";
   const contratoRaw = sp.contrato ?? "";
   const contrato = FILTROS_CONTRATO.some((c) => c.value === contratoRaw) ? contratoRaw : "";
@@ -112,7 +114,7 @@ export default async function ReservasPage({
         action={<LinkButton href="/reservas/nova" variant="primario">+ Nova Reserva</LinkButton>}
       />
 
-      <SearchForm action="/reservas" placeholder="LIMA-001, cliente, endereço…" defaultValue={q}>
+      <SearchForm action="/reservas" placeholder="LIMA-001, cliente, endereço…" defaultValue={q} inlineButton>
         {/* min-w-0: dentro do flex do SearchForm, deixa o select encolher no
             celular sem empurrar o campo de busca para fora da tela */}
         <select name="status" defaultValue={status} className="campo min-w-[9rem] basis-36 sm:w-auto">

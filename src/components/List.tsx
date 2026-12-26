@@ -7,12 +7,15 @@ export function SearchForm({
   placeholder = "Buscar...",
   defaultValue = "",
   hidden = {},
+  inlineButton = false,
   children,
 }: {
   action: string;
   placeholder?: string;
   defaultValue?: string;
   hidden?: Record<string, string | undefined>;
+  /** Botao "Buscar" com largura do conteudo: fica ao lado do ultimo filtro no celular. */
+  inlineButton?: boolean;
   children?: React.ReactNode;
 }) {
   return (
@@ -27,7 +30,9 @@ export function SearchForm({
         <input name="q" defaultValue={defaultValue} placeholder={placeholder} className="campo pl-9" />
       </div>
       {children}
-      <button className="w-full rounded-xl bg-marca-600 px-4 py-2.5 text-sm font-semibold text-white sm:w-auto">
+      <button
+        className={`${inlineButton ? "w-auto shrink-0" : "w-full"} rounded-xl bg-marca-600 px-4 py-2.5 text-sm font-semibold text-white sm:w-auto`}
+      >
         Buscar
       </button>
     </form>
