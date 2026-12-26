@@ -8,7 +8,9 @@ import { notFound } from "next/navigation";
 import { all, emLoteLeituras, one } from "@/lib/db";
 import { requireModule } from "@/lib/auth";
 import { temRecurso } from "@/lib/plano-gate";
-import { ehAdmin } from "@/lib/roles";
+import { canEdit, canView, ehAdmin } from "@/lib/roles";
+import { listarArquivosDaNota, listarDpsDaReserva, listarNotasDaReserva } from "@/lib/fiscal/db";
+import { STATUS_DPS_LABEL, STATUS_NFSE_LABEL } from "@/lib/fiscal/types";
 import { logsFor } from "@/lib/audit";
 import {
   getReservation,
@@ -230,6 +232,17 @@ export default async function ReservaPage({
    * aqui so para acompanhamento — nenhuma acao desta secao toca status
    * financeiro, pagamentos, adiantamentos, saldo ou quantidades contratadas.
    */
+  // Documentos fiscais vinculados à reserva (só para quem pode ver o módulo Fiscal).
+  const verFiscal = canView(user.role, "fiscal");
+  const emitirFiscal = canEdit(user.role, "fiscal");
+  const [fiscalNotas, fiscalDps] = verFiscal
+    ? await Promise.all([listarNotasDaReserva(cid, r.id), listarDpsDaReserva(cid, r.id)])
+    : [[], []];
+  const arquivosFiscais = new Map<number, any[]>();
+  if (verFiscal) {
+    for (const n of fiscalNotas) arquivosFiscais.set(n.id, await listarArquivosDaNota(cid, n.id));
+  }
+
   const comprovantes = await comprovantesDaReserva(r.id, cid);
   const comprovanteAtual = comprovantes[0] ?? null;
   const estadoComprovante = estadoDoComprovante(comprovanteAtual);
@@ -273,6 +286,11 @@ export default async function ReservaPage({
             <LinkButton href={`/reservas/${r.id}/imprimir`} variant="primario">
               Gerar PDF
             </LinkButton>
+            {emitirFiscal && (
+              <LinkButton href={`/fiscal?aba=emitir&reserva=${r.id}`} variant="secundario">
+                Emitir NFS-e
+              </LinkButton>
+            )}
             <LinkButton href={`/reservas/${r.id}/editar`}>Editar</LinkButton>
             <LinkButton href={`/clientes/${r.customer_id}`}>Cliente</LinkButton>
           </>
@@ -462,6 +480,96 @@ export default async function ReservaPage({
           </div>
         </Section>
       </div>
+
+      {verFiscal && (
+        <Section
+          title="Documentos fiscais"
+          action={
+            emitirFiscal ? (
+              <Link href={`/fiscal?aba=emitir&reserva=${r.id}`} className="text-xs font-semibold text-marca-600">
+                Emitir NFS-e
+              </Link>
+            ) : undefined
+          }
+        >
+          {fiscalNotas.length === 0 && fiscalDps.length === 0 ? (
+            <Empty>
+              Nenhuma NFS-e vinculada a esta reserva ainda.
+              {emitirFiscal ? " Use Emitir NFS-e para gerar a nota com os dados já preenchidos." : ""}
+            </Empty>
+          ) : (
+            <div className="space-y-3">
+              {fiscalNotas.length > 0 && (
+                <ul className="divide-y divide-nuvem-200">
+                  {fiscalNotas.map((n: any) => {
+                    const arquivos = arquivosFiscais.get(n.id) ?? [];
+                    const pdf = arquivos.find((a: any) => a.kind === "danfse");
+                    const xml = arquivos.find((a: any) => a.kind === "xml");
+                    return (
+                      <li key={n.id} className="space-y-1.5 py-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-tinta-900">
+                              <Badge tone={n.status === "autorizada" ? "verde" : "cinza"}>
+                                {STATUS_NFSE_LABEL[n.status] ?? n.status}
+                              </Badge>
+                              NFS-e nº {n.number || "—"}
+                            </p>
+                            <p className="text-xs text-stone-500">
+                              Situação: {STATUS_NFSE_LABEL[n.status] ?? n.status} · Emissão {dateBR(n.issue_at)}
+                              {n.access_key ? ` · Chave ${n.access_key}` : ""}
+                            </p>
+                          </div>
+                          <span className="shrink-0 text-sm font-bold text-tinta-900">{money(n.amount_cents)}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {pdf && (
+                            <Link
+                              href={`/api/fiscal/documento/${pdf.file_id}?download=1`}
+                              className="rounded-xl border border-nuvem-300 bg-white px-2.5 py-1 text-xs font-semibold text-tinta-900"
+                            >
+                              Visualizar / baixar PDF
+                            </Link>
+                          )}
+                          {xml && (
+                            <Link
+                              href={`/api/fiscal/documento/${xml.file_id}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="rounded-xl border border-nuvem-300 bg-white px-2.5 py-1 text-xs font-semibold text-tinta-900"
+                            >
+                              Consultar XML
+                            </Link>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              {fiscalDps.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+                  <p className="mb-1 text-xs font-bold uppercase tracking-wide text-stone-600">
+                    Emissões pendentes ou rejeitadas ({fiscalDps.length})
+                  </p>
+                  <ul className="space-y-1 text-xs text-stone-700">
+                    {fiscalDps.map((d: any) => (
+                      <li key={d.id}>
+                        DPS {d.series}/{d.number} · Situação: {STATUS_DPS_LABEL[d.status] ?? d.status} · {money(d.amount_cents)}
+                        {d.error_message ? ` · ${d.error_message}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                  <Link href="/fiscal?aba=notas" className="mt-2 inline-block text-xs font-semibold text-marca-600">
+                    Ver no Fiscal
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
+        </Section>
+      )}
 
       {temKit && (
         <Section title="Consumo de estoque">

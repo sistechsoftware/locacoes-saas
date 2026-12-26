@@ -65,8 +65,22 @@ import {
   listarNotasFiscais,
   listarEventosFiscais,
   listarOperacoesFiscais,
+  buscarReservasParaVinculo,
+  prefillReservaParaEmissao,
+  listarNotasDaReserva,
+  listarDpsDaReserva,
+  listarArquivosDaNota,
 } from "../src/lib/fiscal/db.ts";
 import { cancelarNfse, consultarDps, consultarNfse, emitirNfse } from "../src/lib/fiscal/service.ts";
+import {
+  calcularValoresFiscais,
+  montarComponentesValores,
+  montarDescricaoFiscal,
+  montarPrefillReserva,
+  separarEnderecoNumero,
+  somarComponentesSelecionados,
+  sugestaoComponentesFiscais,
+} from "../src/lib/fiscal/reserva.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FIX = path.join(ROOT, "tests/fixtures/fiscal");
@@ -695,5 +709,408 @@ describe("5) emissão: autorização oficial, idempotência, timeout e isolament
       deps(),
     );
     assert.equal(r2.ok, false);
+  });
+});
+
+describe("6) integração Reservas ↔ NFS-e", () => {
+  const RESERVA_ID = 701;
+  const RESERVA_OUTRA_EMPRESA = 702;
+  const CLIENTE_ID = 501;
+  const SERVICO_TAXAVEL = 601;
+  const SERVICO_NAO_INCIDENCIA = 602;
+
+  function chaveReserva(sufixo: string): string {
+    const base = "3170206" + "2" + "11222333000181" + "0".repeat(23) + sufixo.padStart(5, "0");
+    assert.equal(base.length, 50);
+    return base;
+  }
+  const CHAVE_RES_1 = chaveReserva("30001");
+  const CHAVE_RES_2 = chaveReserva("30002");
+  const CHAVE_MANUAL = chaveReserva("30003");
+
+  async function respostaNfse(chave: string, xml: string, status = 201): Promise<Response> {
+    return new Response(
+      JSON.stringify({
+        tipoAmbiente: 2, versaoAplicativo: "teste", dataHoraProcessamento: "2026-12-20T10:00:00-03:00",
+        idDps: "NFS-teste", chaveAcesso: chave, nfseXmlGZipB64: await gzipBase64(xml),
+      }),
+      { status, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  let chamadas = 0;
+  let responder: (url: string, init?: RequestInit) => Promise<Response>;
+  const fakeFetch: FetchNfse = async (url, init) => {
+    chamadas++;
+    return await responder(url, init);
+  };
+  const deps = () => ({ fetchImpl: fakeFetch, baseUrl: BASE });
+  const servicoId = async (nome = "Serviço de teste") => {
+    const r = await getDb()
+      .prepare(`SELECT id FROM fiscal_service_configs WHERE company_id = 1 AND name = ?`)
+      .bind(nome)
+      .first<{ id: number }>();
+    return Number(r!.id);
+  };
+
+  before(async () => {
+    await run(
+      `INSERT OR IGNORE INTO customers (id, name, doc, phone, whatsapp, email, address, district, city, zip, company_id)
+       VALUES (?, 'Cliente Reserva Ltda', '529.982.247-25', '34988887777', '34988887777', 'cliente@reserva.test',
+               'Rua das Flores, 250', 'Centro', 'Uberlândia', '38400-000', 1)`,
+      [CLIENTE_ID],
+    );
+    await run(
+      `INSERT OR IGNORE INTO customers (id, name, doc, email, address, district, city, zip, company_id)
+       VALUES (503, 'Cliente Outra Empresa', '52998224725', 'outra@empresa.test', 'Rua B, 10', 'Centro', 'Uberlândia', '38400000', 2)`,
+    );
+    await run(
+      `INSERT OR IGNORE INTO products (id, code, name, kind, company_id) VALUES (601, 'MESA-RES', 'Mesa Redonda', 'simples', 1)`,
+    );
+    await run(
+      `INSERT OR IGNORE INTO reservations
+        (id, number, customer_id, status, event_date, delivery_at, pickup_at, address, district, city,
+         needs_delivery, needs_pickup, needs_assembly, needs_disassembly,
+         items_cents, freight_cents, assembly_cents, disassembly_cents, other_cents, discount_cents, total_cents, company_id)
+       VALUES (?, 'RES-701', ?, 'confirmada', '2026-12-20', '2026-12-20T08:00', '2026-12-21T18:00',
+               'Rua das Flores, 250', 'Centro', 'Uberlândia', 1, 1, 1, 0,
+               100000, 15000, 20000, 0, 5000, 10000, 130000, 1)`,
+      [RESERVA_ID, CLIENTE_ID],
+    );
+    await run(
+      `INSERT OR IGNORE INTO reservation_items (reservation_id, product_id, qty, unit_price_cents, discount_cents, subtotal_cents, company_id)
+       VALUES (?, 601, 2, 50000, 0, 100000, 1)`,
+      [RESERVA_ID],
+    );
+    await run(
+      `INSERT OR IGNORE INTO reservations
+        (id, number, customer_id, status, event_date, delivery_at, pickup_at, items_cents, total_cents, company_id)
+       VALUES (?, 'RES-702', 503, 'confirmada', '2026-12-22', '2026-12-22T08:00', '2026-12-23T18:00', 40000, 40000, 2)`,
+      [RESERVA_OUTRA_EMPRESA],
+    );
+    const srv = await salvarServicoFiscal(1, null, {
+      name: "Locação de bens móveis",
+      serviceCode: "990401",
+      description: "Locação de mesas e cadeiras",
+      municipalTaxCode: "",
+      issRate: "0",
+      incidenceMunicipalityIbge: "3170206",
+      withholdingIndicator: "nao",
+      nbsCode: "111023000",
+      issqnTaxation: "4",
+      ibscbsCst: "000",
+      ibscbsCClassTrib: "000001",
+      ibscbsCIndOp: "010106",
+      ibscbsNcm: "94036000",
+      ibscbsNcmDesc: "Mesas e cadeiras",
+      ibscbsNcmQty: "1",
+      approxTaxFed: "0",
+      approxTaxEst: "0",
+      approxTaxMun: "0",
+    });
+    assert.ok(srv.ok, srv.ok ? "" : srv.erro);
+    void SERVICO_TAXAVEL;
+    void SERVICO_NAO_INCIDENCIA;
+  });
+
+  it("busca reserva por número, nome do cliente e CPF/CNPJ (com máscara), isolada por empresa", async () => {
+    const porNumero = await buscarReservasParaVinculo(1, "RES-701");
+    assert.equal(porNumero.length, 1);
+    assert.equal(porNumero[0].id, RESERVA_ID);
+    assert.equal(porNumero[0].customer_name, "Cliente Reserva Ltda");
+    assert.equal(Number(porNumero[0].total_cents), 130000);
+    assert.equal(porNumero[0].status, "confirmada");
+
+    const porNome = await buscarReservasParaVinculo(1, "cliente reserva");
+    assert.ok(porNome.some((r) => Number(r.id) === RESERVA_ID));
+
+    const porDoc = await buscarReservasParaVinculo(1, "529.982.247-25");
+    assert.ok(porDoc.some((r) => Number(r.id) === RESERVA_ID));
+
+    const porDigitos = await buscarReservasParaVinculo(1, "52998224725");
+    assert.ok(porDigitos.some((r) => Number(r.id) === RESERVA_ID));
+
+    const outraEmpresa = await buscarReservasParaVinculo(2, "RES-701");
+    assert.equal(outraEmpresa.length, 0);
+    const semTermo = await buscarReservasParaVinculo(1, "   ");
+    assert.equal(semTermo.length, 0);
+  });
+
+  it("pré-preenchimento carrega tomador, itens e valores separados (locação, frete, montagem, desconto)", async () => {
+    const p = await prefillReservaParaEmissao(1, RESERVA_ID);
+    assert.ok(p);
+    assert.equal(p!.reserva.number, "RES-701");
+    assert.equal(p!.tomador.name, "Cliente Reserva Ltda");
+    assert.equal(p!.tomador.doc, "529.982.247-25");
+    assert.equal(p!.tomador.email, "cliente@reserva.test");
+    assert.equal(p!.tomador.phone, "34988887777");
+    assert.equal(p!.tomador.street, "Rua das Flores");
+    assert.equal(p!.tomador.number, "250");
+    assert.equal(p!.tomador.district, "Centro");
+    assert.equal(p!.tomador.city, "Uberlândia");
+    assert.equal(p!.tomador.state, "MG");
+    assert.equal(p!.tomador.zip, "38400-000");
+    assert.equal(p!.tomador.municipality_ibge, "3170206");
+    assert.equal(p!.itens.length, 1);
+    assert.equal(p!.itens[0].qty, 2);
+    assert.equal(p!.itens[0].product_name, "Mesa Redonda");
+    assert.equal(p!.itens[0].unit_price_cents, 50000);
+    assert.equal(p!.itens[0].subtotal_cents, 100000);
+    assert.equal(p!.reserva.total_cents, 130000);
+    assert.equal(p!.componentes.find((c) => c.key === "itens")?.value_cents, 100000);
+    assert.equal(p!.componentes.find((c) => c.key === "frete")?.value_cents, 15000);
+    assert.equal(p!.componentes.find((c) => c.key === "montagem")?.value_cents, 20000);
+    assert.equal(p!.componentes.find((c) => c.key === "outros")?.value_cents, 5000);
+    assert.equal(p!.componentes.find((c) => c.key === "desconto")?.kind, "desconto");
+    assert.equal(p!.componentes.find((c) => c.key === "desconto")?.value_cents, 10000);
+    assert.ok(p!.descricao.includes("RES-701"));
+    assert.ok(p!.descricao.includes("2x Mesa Redonda"));
+    assert.ok(p!.descricao.includes("Frete"));
+    assert.ok(p!.descricao.includes("Desconto"));
+    // Isolamento: reserva de outra empresa não é carregada.
+    assert.equal(await prefillReservaParaEmissao(1, RESERVA_OUTRA_EMPRESA), null);
+    assert.equal(await prefillReservaParaEmissao(2, RESERVA_ID), null);
+  });
+
+  it("não presume tributação: componentes separados, sugestão só para não incidência, desconto e deduções limitados", () => {
+    const componentes = montarComponentesValores({
+      items_cents: 100000, freight_cents: 15000, assembly_cents: 20000, discount_cents: 10000, total_cents: 125000,
+    });
+    assert.deepEqual(componentes.map((c) => c.key), ["itens", "frete", "montagem", "desconto"]);
+    // Serviço tributável: nada é selecionado automaticamente.
+    assert.deepEqual(sugestaoComponentesFiscais(componentes, "1"), []);
+    // Locação pura (não incidência): sugere itens + desconto, nunca frete/serviço.
+    assert.deepEqual(sugestaoComponentesFiscais(componentes, "4"), ["itens", "desconto"]);
+    assert.equal(somarComponentesSelecionados(componentes, ["itens"]), 100000);
+    assert.equal(somarComponentesSelecionados(componentes, ["itens", "montagem"]), 120000);
+    assert.equal(somarComponentesSelecionados(componentes, ["itens", "montagem", "desconto"]), 110000);
+    assert.equal(somarComponentesSelecionados(componentes, ["desconto"]), 0);
+
+    const valores = calcularValoresFiscais({ amountCents: 110000, deductionsCents: 10000, issRate: 5, issqnTaxation: "1" });
+    assert.equal(valores.baseCents, 100000);
+    assert.equal(valores.issAmountCents, 5000);
+    const naoIncide = calcularValoresFiscais({ amountCents: 100000, deductionsCents: 0, issRate: 5, issqnTaxation: "4" });
+    assert.equal(naoIncide.issAmountCents, 0);
+    const excesso = calcularValoresFiscais({ amountCents: 1000, deductionsCents: 5000, issRate: 5, issqnTaxation: "1" });
+    assert.equal(excesso.deductionsCents, 1000);
+    assert.equal(excesso.baseCents, 0);
+
+    assert.deepEqual(separarEnderecoNumero("Rua Sem Numero"), { street: "Rua Sem Numero", number: "" });
+    assert.deepEqual(separarEnderecoNumero("Av. Brasil, 1230"), { street: "Av. Brasil", number: "1230" });
+    const desc = montarDescricaoFiscal({
+      reserva: { number: "RES-1", event_date: "2026-12-20", freight_cents: 100, discount_cents: 50, total_cents: 1050 },
+      itens: [{ qty: 3, product_name: "Cadeira" }],
+    });
+    assert.ok(desc.includes("3x Cadeira"));
+    assert.ok(desc.includes("Frete"));
+    const prefill = montarPrefillReserva({ reserva: { id: 1, number: "RES-1", total_cents: 100 }, itens: [] });
+    assert.equal(prefill.tomador.street, "");
+  });
+
+  it("emite NFS-e diretamente da reserva, vincula nota/DPS e preserva a reserva e o cliente", async () => {
+    const p = (await prefillReservaParaEmissao(1, RESERVA_ID))!;
+    const servico = await servicoId("Serviço de teste");
+    const tomador = {
+      doc: p.tomador.doc,
+      name: p.tomador.name,
+      email: p.tomador.email,
+      phone: p.tomador.phone,
+      addressStreet: p.tomador.street,
+      addressNumber: p.tomador.number,
+      addressComplement: p.tomador.complement,
+      addressDistrict: p.tomador.district,
+      addressCity: p.tomador.city,
+      addressState: p.tomador.state,
+      addressZip: p.tomador.zip,
+      municipalityIbge: p.tomador.municipality_ibge,
+    };
+    const antesReserva = await getDb().prepare(`SELECT * FROM reservations WHERE id = ?`).bind(RESERVA_ID).first<any>();
+    const antesCliente = await getDb().prepare(`SELECT * FROM customers WHERE id = ?`).bind(CLIENTE_ID).first<any>();
+
+    chamadas = 0;
+    responder = async () =>
+      respostaNfse(
+        CHAVE_RES_1,
+        `<NFSe><nNFSe>7001</nNFSe><nDFSe>PROT-7001</nDFSe><dhProc>2026-12-20T10:00:00-03:00</dhProc><vISSQN>50.00</vISSQN></NFSe>`,
+      );
+    const r = await emitirNfse(
+      {
+        companyId: 1,
+        userId: 1,
+        idempotencyKey: "FS-1-res-emissao-0001",
+        sourceType: "reservation",
+        sourceId: RESERVA_ID,
+        serviceConfigId: servico,
+        taker: tomador as any,
+        amountCents: 110000,
+        deductionsCents: 10000,
+        issRate: "5",
+        withholdingIndicator: "nao",
+        serviceCode: "010101",
+        competenceDate: "2026-12-20",
+        description: p.descricao,
+      },
+      deps(),
+    );
+    assert.equal(r.ok, true);
+    assert.equal(r.ok && r.situacao, "autorizada");
+    assert.equal(chamadas, 1);
+    if (!r.ok || r.situacao !== "autorizada") return;
+
+    const dps = await obterDpsFiscal(1, r.dpsId);
+    assert.equal(dps.source_type, "reservation");
+    assert.equal(dps.source_id, RESERVA_ID);
+    assert.equal(dps.deductions_cents, 10000);
+    assert.equal(dps.tax_base_cents, 100000);
+    assert.equal(dps.iss_amount_cents, 5000);
+    assert.equal(dps.amount_cents, 110000);
+    assert.equal(dps.iss_rate, 5);
+
+    const nota = await getDb().prepare(`SELECT * FROM fiscal_nfse WHERE id = ?`).bind(r.nfseId).first<any>();
+    assert.equal(nota.reservation_id, RESERVA_ID);
+    assert.equal(nota.number, "7001");
+    assert.equal(nota.iss_amount_cents, 5000);
+    assert.equal(nota.status, "autorizada");
+
+    const notas = await listarNotasDaReserva(1, RESERVA_ID);
+    assert.equal(notas.length, 1);
+    assert.equal(notas[0].number, "7001");
+    assert.equal((await listarNotasDaReserva(2, RESERVA_ID)).length, 0);
+
+    const arquivos = await listarArquivosDaNota(1, r.nfseId);
+    const pdf = arquivos.find((a) => a.kind === "danfse");
+    const xml = arquivos.find((a) => a.kind === "xml");
+    assert.ok(pdf && xml);
+    assert.ok(await obterArquivoFiscal(1, pdf!.file_id));
+    assert.ok(await obterArquivoFiscal(1, xml!.file_id));
+    assert.equal(await obterArquivoFiscal(2, pdf!.file_id), null);
+
+    // Alterações fiscais não tocam reserva nem cliente.
+    const depoisReserva = await getDb().prepare(`SELECT * FROM reservations WHERE id = ?`).bind(RESERVA_ID).first<any>();
+    const depoisCliente = await getDb().prepare(`SELECT * FROM customers WHERE id = ?`).bind(CLIENTE_ID).first<any>();
+    assert.deepEqual(depoisReserva, antesReserva);
+    assert.deepEqual(depoisCliente, antesCliente);
+
+    // Idempotência: repetir o mesmo envio não cria outra DPS/nota nem chama a SEFIN.
+    const repetida = await emitirNfse(
+      {
+        companyId: 1, userId: 1, idempotencyKey: "FS-1-res-emissao-0001",
+        sourceType: "reservation", sourceId: RESERVA_ID, serviceConfigId: servico,
+        taker: tomador as any, amountCents: 110000, deductionsCents: 10000, issRate: "5",
+        withholdingIndicator: "nao", serviceCode: "010101", competenceDate: "2026-12-20", description: p.descricao,
+      },
+      deps(),
+    );
+    assert.equal(repetida.ok, true);
+    if (repetida.ok && repetida.situacao === "autorizada") assert.equal(repetida.nfseId, r.nfseId);
+    assert.equal(chamadas, 1);
+    assert.equal((await listarNotasDaReserva(1, RESERVA_ID)).length, 1);
+  });
+
+  it("avisa/confirma emissão adicional na mesma reserva e persiste os dados fiscais revisados sem mudar a reserva", async () => {
+    const servico = await servicoId("Serviço de teste");
+    const antes = await getDb().prepare(`SELECT * FROM reservations WHERE id = ?`).bind(RESERVA_ID).first<any>();
+
+    // Já existe NFS-e autorizada: sem confirmação expressa fica bloqueada.
+    chamadas = 0;
+    const bloqueada = await emitirNfse(
+      {
+        companyId: 1, userId: 1, idempotencyKey: "FS-1-res-adicional-0002",
+        sourceType: "reservation", sourceId: RESERVA_ID, serviceConfigId: servico,
+        amountCents: 15000, deductionsCents: 5000, competenceDate: "2026-12-20",
+        description: "Serviço de montagem e frete", taker: TOMADOR as any,
+      },
+      deps(),
+    );
+    assert.equal(bloqueada.ok, false);
+    if (!bloqueada.ok) assert.match(bloqueada.erro, /já possui NFS-e autorizada/i);
+    assert.equal(chamadas, 0);
+
+    // Com confirmação expressa, a emissão adicional é permitida e usa os valores editados.
+    let xmlEnviado = "";
+    responder = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      xmlEnviado = await gunzipBase64(body.dpsXmlGZipB64);
+      return respostaNfse(
+        CHAVE_RES_2,
+        `<NFSe><nNFSe>7002</nNFSe><nDFSe>PROT-7002</nDFSe><dhProc>2026-12-20T11:00:00-03:00</dhProc></NFSe>`,
+      );
+    };
+    const r = await emitirNfse(
+      {
+        companyId: 1, userId: 1, idempotencyKey: "FS-1-res-adicional-0002",
+        sourceType: "reservation", sourceId: RESERVA_ID, serviceConfigId: servico,
+        amountCents: 15000, deductionsCents: 5000, issRate: "2.5", withholdingIndicator: "sim",
+        serviceCode: "010101", competenceDate: "2026-12-20",
+        description: "Serviço de montagem e frete", taker: TOMADOR as any, permitirAdicional: true,
+      },
+      deps(),
+    );
+    assert.equal(r.ok, true);
+    assert.equal(r.ok && r.situacao, "autorizada");
+    assert.ok(xmlEnviado.includes("<vServ>150.00</vServ>"));
+    assert.ok(xmlEnviado.includes("<xDescServ>Serviço de montagem e frete</xDescServ>"));
+    assert.ok(xmlEnviado.includes("<tpRetISSQN>2</tpRetISSQN>"));
+    if (r.ok && r.situacao === "autorizada") {
+      const dps = await obterDpsFiscal(1, r.dpsId);
+      assert.equal(dps.deductions_cents, 5000);
+      assert.equal(dps.tax_base_cents, 10000);
+      assert.equal(dps.iss_amount_cents, 250);
+      assert.equal(dps.withholding, "sim");
+      const nota = await obterNotaFiscal(1, r.nfseId);
+      assert.equal(nota.reservation_id, RESERVA_ID);
+      assert.equal(nota.iss_amount_cents, 250);
+    }
+    const notas = await listarNotasDaReserva(1, RESERVA_ID);
+    assert.equal(notas.length, 2);
+    assert.deepEqual(notas.map((n) => n.number).sort(), ["7001", "7002"]);
+    const depois = await getDb().prepare(`SELECT * FROM reservations WHERE id = ?`).bind(RESERVA_ID).first<any>();
+    assert.deepEqual(depois, antes);
+  });
+
+  it("emissão manual continua funcionando e não fica vinculada a reserva", async () => {
+    const servico = await servicoId("Serviço de teste");
+    chamadas = 0;
+    responder = async () =>
+      respostaNfse(
+        CHAVE_MANUAL,
+        `<NFSe><nNFSe>7003</nNFSe><nDFSe>PROT-7003</nDFSe><dhProc>2026-12-20T12:00:00-03:00</dhProc><vISSQN>50.00</vISSQN></NFSe>`,
+      );
+    const r = await emitirNfse(
+      {
+        companyId: 1, userId: 1, idempotencyKey: "FS-1-manual-apos-res-0003",
+        sourceType: "manual", serviceConfigId: servico, taker: TOMADOR as any,
+        amountCents: 100000, competenceDate: "2026-12-20", description: "Serviço manual",
+      },
+      deps(),
+    );
+    assert.equal(r.ok, true);
+    assert.equal(r.ok && r.situacao, "autorizada");
+    if (r.ok && r.situacao === "autorizada") {
+      const nota = await obterNotaFiscal(1, r.nfseId);
+      assert.equal(nota.reservation_id, null);
+      const dps = await obterDpsFiscal(1, r.dpsId);
+      assert.equal(dps.source_type, "manual");
+      assert.equal(dps.source_id, null);
+    }
+  });
+
+  it("lista DPS pendentes/rejeitadas pela reserva para exibir a situação na tela", async () => {
+    await run(
+      `INSERT INTO fiscal_dps
+        (company_id, dps_id, environment, series, number, status, idempotency_key,
+         source_type, source_id, service_config_id, competence_date, issue_at, amount_cents,
+         description, service_code, taker_doc_type, taker_doc, taker_name, error_message)
+       VALUES (1, 'DPS-TESTE-REJEITADA', 'homologacao', '1', 9999, 'rejeitada', 'FS-1-res-rejeitada-x',
+               'reservation', ?, (SELECT id FROM fiscal_service_configs WHERE company_id = 1 LIMIT 1),
+               '2026-12-20', '2026-12-20T10:00:00-03:00', 10000, 'Teste rejeitado', '010101',
+               'CPF', '52998224725', 'Cliente Reserva Ltda', 'E123: rejeição simulada')`,
+      [RESERVA_ID],
+    );
+    const dps = await listarDpsDaReserva(1, RESERVA_ID);
+    assert.ok(dps.some((d) => d.status === "rejeitada" && d.error_message?.includes("E123")));
+    assert.equal((await listarDpsDaReserva(2, RESERVA_ID)).length, 0);
+    const p = await prefillReservaParaEmissao(1, RESERVA_ID);
+    assert.ok(p!.notas.length >= 2);
+    assert.ok(p!.dpsPendentes.some((d) => d.status === "rejeitada"));
   });
 });

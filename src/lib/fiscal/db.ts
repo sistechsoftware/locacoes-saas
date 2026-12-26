@@ -8,6 +8,7 @@ import {
   type DadosServicoFiscal,
   type DadosTomador,
 } from "./types";
+import { montarPrefillReserva, type PrefillReserva } from "./reserva";
 
 /**
  * Persistência do módulo fiscal. TODA leitura e escrita recebe companyId
@@ -216,8 +217,13 @@ export async function obterDpsFiscal(companyId: number, id: number): Promise<any
 
 export async function listarNotasFiscais(companyId: number, limite = 100): Promise<any[]> {
   return await all<any>(
-    `SELECT n.*, d.dps_id AS dps_identifier, d.environment, d.description, d.service_code, d.iss_rate
-       FROM fiscal_nfse n JOIN fiscal_dps d ON d.id = n.dps_id AND d.company_id = n.company_id
+    `SELECT n.*, d.dps_id AS dps_identifier, d.environment, d.description, d.service_code, d.iss_rate,
+            d.source_type, d.source_id, r.number AS reservation_number
+       FROM fiscal_nfse n
+       JOIN fiscal_dps d ON d.id = n.dps_id AND d.company_id = n.company_id
+       LEFT JOIN reservations r
+         ON r.company_id = n.company_id
+        AND r.id = COALESCE(n.reservation_id, CASE WHEN d.source_type = 'reservation' THEN d.source_id END)
       WHERE n.company_id = ? ORDER BY n.id DESC LIMIT ?`,
     [companyId, limite],
   );
@@ -238,15 +244,93 @@ export async function obterNotaFiscal(companyId: number, id: number): Promise<an
 export async function reservaParaEmissao(companyId: number, reservationId: number): Promise<any | null> {
   return (
     (await one<any>(
-      `SELECT r.id, r.number, r.total_cents, r.event_date, r.status, r.address, r.district, r.city,
+      `SELECT r.id, r.number, r.customer_id, r.status, r.event_date, r.delivery_at, r.pickup_at,
+              r.address, r.district, r.city, r.needs_delivery, r.needs_pickup, r.needs_assembly, r.needs_disassembly,
+              r.items_cents, r.freight_cents, r.assembly_cents, r.disassembly_cents, r.other_cents,
+              r.extension_cents, r.discount_cents, r.total_cents,
               c.name AS customer_name, c.doc AS customer_doc, c.email AS customer_email,
-              c.phone AS customer_phone, c.address AS customer_address, c.district AS customer_district,
+              c.phone AS customer_phone, c.whatsapp AS customer_whatsapp,
+              c.address AS customer_address, c.district AS customer_district,
               c.city AS customer_city, c.zip AS customer_zip
          FROM reservations r JOIN customers c ON c.id = r.customer_id AND c.company_id = r.company_id
         WHERE r.id = ? AND r.company_id = ?`,
       [reservationId, companyId],
     )) ?? null
   );
+}
+
+/** Itens da reserva para a descrição fiscal (quantidade, nome, valores). */
+export async function itensDaReservaParaEmissao(companyId: number, reservationId: number): Promise<any[]> {
+  return await all<any>(
+    `SELECT i.qty, i.unit_price_cents, i.discount_cents, i.subtotal_cents, p.name AS product_name, p.kind AS product_kind
+       FROM reservation_items i
+       JOIN products p ON p.id = i.product_id AND p.company_id = i.company_id
+      WHERE i.reservation_id = ? AND i.company_id = ?
+      ORDER BY i.id`,
+    [reservationId, companyId],
+  );
+}
+
+/** Notas fiscais vinculadas a uma reserva (o vínculo direto ou via DPS de origem). */
+export async function listarNotasDaReserva(companyId: number, reservationId: number): Promise<any[]> {
+  return await all<any>(
+    `SELECT DISTINCT n.*
+       FROM fiscal_nfse n
+       JOIN fiscal_dps d ON d.id = n.dps_id AND d.company_id = n.company_id
+      WHERE n.company_id = ?
+        AND (n.reservation_id = ? OR (d.source_type = 'reservation' AND d.source_id = ?))
+      ORDER BY n.id DESC`,
+    [companyId, reservationId, reservationId],
+  );
+}
+
+/** DPS da reserva que ainda estão pendentes, rejeitadas ou com falha. */
+export async function listarDpsDaReserva(companyId: number, reservationId: number): Promise<any[]> {
+  return await all<any>(
+    `SELECT d.id, d.series, d.number, d.status, d.amount_cents, d.error_message, d.created_at, d.dps_id
+       FROM fiscal_dps d
+      WHERE d.company_id = ? AND d.source_type = 'reservation' AND d.source_id = ?
+        AND d.status IN ('rascunho','enviando','processando','rejeitada','falha')
+      ORDER BY d.id DESC`,
+    [companyId, reservationId],
+  );
+}
+
+/** Busca reservas da empresa para o campo "Vincular a uma reserva" (número, cliente ou CPF/CNPJ). */
+export async function buscarReservasParaVinculo(companyId: number, termo: string, limite = 12): Promise<any[]> {
+  const t = String(termo ?? "").trim().slice(0, 120);
+  if (t.length < 1) return [];
+  const like = `%${t.toLowerCase()}%`;
+  const digitos = t.replace(/\D/g, "");
+  const digLike = digitos ? `%${digitos}%` : null;
+  const lim = Math.max(1, Math.min(30, Number(limite) || 12));
+  return await all<any>(
+    `SELECT r.id, r.number, r.status, r.event_date, r.delivery_at, r.pickup_at, r.total_cents,
+            c.name AS customer_name, c.doc AS customer_doc,
+            (SELECT COUNT(*) FROM fiscal_nfse n WHERE n.company_id = r.company_id AND n.reservation_id = r.id) AS notas_count
+       FROM reservations r
+       JOIN customers c ON c.id = r.customer_id AND c.company_id = r.company_id
+      WHERE r.company_id = ?
+        AND (lower(r.number) LIKE ?
+          OR lower(c.name) LIKE ?
+          OR (? IS NOT NULL AND replace(replace(replace(replace(COALESCE(c.doc,''),'.',''),'-',''),'/',''),' ','') LIKE ?))
+      ORDER BY r.event_date DESC, r.id DESC
+      LIMIT ?`,
+    [companyId, like, like, digLike, digLike, lim],
+  );
+}
+
+/** Payload completo do pré-preenchimento da NFS-e a partir de uma reserva. */
+export async function prefillReservaParaEmissao(companyId: number, reservationId: number): Promise<PrefillReserva | null> {
+  const reserva = await reservaParaEmissao(companyId, reservationId);
+  if (!reserva) return null;
+  const [itens, config, notas, dps] = await Promise.all([
+    itensDaReservaParaEmissao(companyId, reservationId),
+    obterConfigFiscal(companyId),
+    listarNotasDaReserva(companyId, reservationId),
+    listarDpsDaReserva(companyId, reservationId),
+  ]);
+  return montarPrefillReserva({ reserva, itens, config, notas, dps });
 }
 
 export async function resumoFiscal(companyId: number): Promise<{
