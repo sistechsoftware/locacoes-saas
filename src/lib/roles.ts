@@ -27,6 +27,7 @@ export type Module =
   | "operacao"
   | "fretes"
   | "financeiro"
+  | "fiscal"
   | "compras"
   | "promocoes"
   | "fidelidade"
@@ -53,6 +54,9 @@ const VIEW: Record<Module, readonly Role[]> = {
   operacao:      ["owner", "admin", "operacional", "viewer"],
   fretes:        ["owner", "admin", "operacional", "financeiro", "viewer"],
   financeiro:    ["owner", "admin", "financeiro"],
+  /* Fiscal: owner/admin administram e emitem; financeiro apenas acompanha.
+     Módulo fundamental (não entra em RECURSOS pagos). */
+  fiscal:        ["owner", "admin", "financeiro"],
   compras:       ["owner", "admin", "operacional", "financeiro", "viewer"],
   promocoes:     ["owner", "admin", "operacional", "viewer"],
   fidelidade:    ["owner", "admin", "operacional", "viewer"],
@@ -82,6 +86,7 @@ const EDIT: Record<Module, readonly Role[]> = {
   operacao:      ["owner", "admin", "operacional"],
   fretes:        ["owner", "admin", "operacional"],
   financeiro:    ["owner", "admin", "financeiro"],
+  fiscal:        ["owner", "admin"],
   compras:       ["owner", "admin", "operacional"],
   promocoes:     ["owner", "admin", "operacional"],
   fidelidade:    ["owner", "admin", "operacional"],

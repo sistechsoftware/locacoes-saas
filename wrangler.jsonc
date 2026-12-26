@@ -117,6 +117,14 @@
           "database_name": "limas-saas-staging-db",
           "database_id": "74c709de-e5a4-4985-ae5f-4ae03e991ba4"
         }
+      ],
+      // Certificado A1 da RossFest para mTLS com a SEFIN Nacional (homologação).
+      // Produção NÃO usa este binding: ver pendência 4 do relatório fiscal.
+      "mtls_certificates": [
+        {
+          "binding": "NFSE_MTLS",
+          "certificate_id": "a1ebc5d1-fffe-46c5-9986-36fa0eb70b40"
+        }
       ]
     },
     // ===========================================================================
