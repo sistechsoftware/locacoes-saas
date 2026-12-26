@@ -35,6 +35,7 @@ import {
   salvarTomadorFiscal,
 } from "./db";
 import { validarServicoParaEmissao, type DadosTomador } from "./types";
+import { calcularValoresFiscais } from "./reserva";
 
 /**
  * SERVIÇO FISCAL — orquestra emissão, consulta e cancelamento de NFS-e.
@@ -107,6 +108,14 @@ export type EntradaEmissao = {
   amountCents: number;
   competenceDate: string;
   description?: string | null;
+  /** Deduções informadas na emissão (base = valor do serviço − deduções). */
+  deductionsCents?: number;
+  /** Revisões do usuário sobre o serviço fiscal configurado. */
+  serviceCode?: string | null;
+  issRate?: string | number | null;
+  withholdingIndicator?: string | null;
+  /** Confirma emissão adicional mesmo com NFS-e já autorizada para a reserva. */
+  permitirAdicional?: boolean;
 };
 
 export type ResultadoEmissao =
@@ -207,8 +216,36 @@ export async function emitirNfse(entrada: EntradaEmissao, deps?: Deps): Promise<
         "Use uma empresa do regime não optante ou fale com o suporte.",
     };
   }
-  const servicoOk = validarServicoParaEmissao(servico);
+  const serviceCodeInformado = String(entrada.serviceCode ?? "").trim();
+  if (serviceCodeInformado && !/^\d{6}$/.test(serviceCodeInformado)) {
+    return { ok: false, situacao: "bloqueada", erro: "Código de serviço (tributação nacional) deve ter 6 dígitos." };
+  }
+  const taxaBruta = entrada.issRate === undefined || entrada.issRate === null ? "" : String(entrada.issRate).trim();
+  const taxaInformada = taxaBruta ? Number(taxaBruta.replace(",", ".")) : NaN;
+  if (taxaBruta && (!Number.isFinite(taxaInformada) || taxaInformada < 0 || taxaInformada > 100)) {
+    return { ok: false, situacao: "bloqueada", erro: "Alíquota de ISS deve estar entre 0 e 100." };
+  }
+  const retencao = entrada.withholdingIndicator === "sim" || entrada.withholdingIndicator === "nao"
+    ? entrada.withholdingIndicator
+    : String(servico.withholding_indicator === "sim" ? "sim" : "nao");
+  const servicoEfetivo = {
+    ...servico,
+    service_code: serviceCodeInformado || servico.service_code,
+    iss_rate: Number.isFinite(taxaInformada) ? taxaInformada : Number(servico.iss_rate ?? 0),
+    withholding_indicator: retencao,
+  };
+  const servicoOk = validarServicoParaEmissao(servicoEfetivo);
   if (!servicoOk.ok) return { ok: false, situacao: "bloqueada", erro: servicoOk.erro };
+  const deductionsCents = Math.max(0, Math.round(Number(entrada.deductionsCents ?? 0) || 0));
+  if (deductionsCents > entrada.amountCents) {
+    return { ok: false, situacao: "bloqueada", erro: "As deduções não podem ser maiores que o valor do serviço." };
+  }
+  const valores = calcularValoresFiscais({
+    amountCents: entrada.amountCents,
+    deductionsCents,
+    issRate: servicoEfetivo.iss_rate,
+    issqnTaxation: servicoEfetivo.issqn_taxation,
+  });
 
   let tomador: any | null = null;
   if (entrada.takerId) {
@@ -228,26 +265,42 @@ export async function emitirNfse(entrada: EntradaEmissao, deps?: Deps): Promise<
       [entrada.sourceId, companyId],
     );
     if (!reserva) return { ok: false, situacao: "bloqueada", erro: "Reserva de origem não encontrada." };
-    // Evita segunda emissão acidental para a mesma reserva enquanto houver DPS
-    // em andamento ou NFS-e autorizada (rejeitada/falha/cancelada permitem nova).
-    const conflito = await one<any>(
+    // Emissão em andamento para a mesma reserva: bloqueia para não duplicar
+    // acidentalmente por clique repetido ou falha de comunicação.
+    const pendente = await one<any>(
       `SELECT d.id, d.status FROM fiscal_dps d
         WHERE d.company_id = ? AND d.source_type = 'reservation' AND d.source_id = ?
-          AND (d.status IN ('enviando','processando')
-               OR EXISTS (SELECT 1 FROM fiscal_nfse n WHERE n.dps_id = d.id AND n.company_id = d.company_id AND n.status = 'autorizada'))
+          AND d.status IN ('enviando','processando')
         LIMIT 1`,
       [companyId, entrada.sourceId],
     );
-    if (conflito) {
+    if (pendente) {
       return {
         ok: false,
         situacao: "bloqueada",
-        dpsId: conflito.id,
-        erro:
-          conflito.status === "autorizada"
-            ? "Esta reserva já possui NFS-e autorizada."
-            : "Esta reserva já tem uma emissão aguardando confirmação. Consulte a DPS antes de emitir outra.",
+        dpsId: pendente.id,
+        erro: "Esta reserva já tem uma emissão aguardando confirmação. Consulte a DPS antes de emitir outra.",
       };
+    }
+    // Já existe NFS-e autorizada: exige confirmação expressa para emissão
+    // adicional (parcial ou complementar), sem bloquear situações legítimas.
+    if (!entrada.permitirAdicional) {
+      const autorizada = await one<any>(
+        `SELECT n.id, n.number FROM fiscal_nfse n
+           JOIN fiscal_dps d ON d.id = n.dps_id AND d.company_id = n.company_id
+          WHERE n.company_id = ? AND d.source_type = 'reservation' AND d.source_id = ?
+            AND n.status = 'autorizada'
+          LIMIT 1`,
+        [companyId, entrada.sourceId],
+      );
+      if (autorizada) {
+        return {
+          ok: false,
+          situacao: "bloqueada",
+          dpsId: autorizada.id,
+          erro: `Esta reserva já possui NFS-e autorizada${autorizada.number ? ` (nº ${autorizada.number})` : ""}. Confirme a emissão adicional para prosseguir.`,
+        };
+      }
     }
   }
 
@@ -292,14 +345,16 @@ export async function emitirNfse(entrada: EntradaEmissao, deps?: Deps): Promise<
          (company_id, dps_id, environment, series, number, status, idempotency_key,
           source_type, source_id, taker_id, service_config_id, competence_date, issue_at,
           amount_cents, description, service_code, municipal_tax_code, iss_rate, incidence_ibge,
-          withholding, tax_regime, taker_doc_type, taker_doc, taker_name, created_by)
-       VALUES (?,?,?,?,?,'enviando',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          withholding, tax_regime, deductions_cents, tax_base_cents, iss_amount_cents,
+          taker_doc_type, taker_doc, taker_name, created_by)
+       VALUES (?,?,?,?,?,'enviando',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         companyId, dpsIdentifier, ambiente, series, numero, entrada.idempotencyKey,
         entrada.sourceType, entrada.sourceId ?? null, tomador.id, servico.id, competencia, issueAt,
-        entrada.amountCents, descricao, servico.service_code, servico.municipal_tax_code ?? "",
-        servico.iss_rate ?? 0, servico.incidence_municipality_ibge ?? "", servico.withholding_indicator ?? "nao",
-        config.tax_regime ?? "", tomador.doc_type, tomador.doc, tomador.name, userId,
+        entrada.amountCents, descricao, servicoEfetivo.service_code, servicoEfetivo.municipal_tax_code ?? "",
+        servicoEfetivo.iss_rate ?? 0, servicoEfetivo.incidence_municipality_ibge ?? "", servicoEfetivo.withholding_indicator ?? "nao",
+        config.tax_regime ?? "", valores.deductionsCents, valores.baseCents, valores.issAmountCents,
+        tomador.doc_type, tomador.doc, tomador.name, userId,
       ],
     );
     dpsRowId = Number((res as any)?.meta?.last_row_id ?? 0);
@@ -358,29 +413,29 @@ export async function emitirNfse(entrada: EntradaEmissao, deps?: Deps): Promise<
         municipalityIbge: tomador.municipality_ibge ?? "",
       },
       service: {
-        serviceCode: servico.service_code,
-        municipalTaxCode: servico.municipal_tax_code ?? "",
+        serviceCode: servicoEfetivo.service_code,
+        municipalTaxCode: servicoEfetivo.municipal_tax_code ?? "",
         description: descricao,
-        nbsCode: servico.nbs_code ?? "",
-        incidenceMunicipalityIbge: servico.incidence_municipality_ibge,
-        issRate: Number(servico.iss_rate ?? 0),
-        withholdingIndicator: servico.withholding_indicator === "sim" ? "sim" : "nao",
-        issqnTaxation: String(servico.issqn_taxation || "1"),
+        nbsCode: servicoEfetivo.nbs_code ?? "",
+        incidenceMunicipalityIbge: servicoEfetivo.incidence_municipality_ibge,
+        issRate: Number(servicoEfetivo.iss_rate ?? 0),
+        withholdingIndicator: servicoEfetivo.withholding_indicator === "sim" ? "sim" : "nao",
+        issqnTaxation: String(servicoEfetivo.issqn_taxation || "1"),
         approxTax: {
-          fed: Number(servico.approx_tax_fed ?? 0),
-          est: Number(servico.approx_tax_est ?? 0),
-          mun: Number(servico.approx_tax_mun ?? 0),
+          fed: Number(servicoEfetivo.approx_tax_fed ?? 0),
+          est: Number(servicoEfetivo.approx_tax_est ?? 0),
+          mun: Number(servicoEfetivo.approx_tax_mun ?? 0),
         },
         ibscbs: {
-          cst: String(servico.ibscbs_cst || ""),
-          cClassTrib: String(servico.ibscbs_c_class_trib || ""),
-          cIndOp: String(servico.ibscbs_c_ind_op || ""),
+          cst: String(servicoEfetivo.ibscbs_cst || ""),
+          cClassTrib: String(servicoEfetivo.ibscbs_c_class_trib || ""),
+          cIndOp: String(servicoEfetivo.ibscbs_c_ind_op || ""),
           bensMoveis:
-            servico.service_code === "990401"
+            servicoEfetivo.service_code === "990401"
               ? {
-                  ncm: String(servico.ibscbs_ncm || ""),
-                  descricao: String(servico.ibscbs_ncm_desc || ""),
-                  quantidade: Number(servico.ibscbs_ncm_qty || 0),
+                  ncm: String(servicoEfetivo.ibscbs_ncm || ""),
+                  descricao: String(servicoEfetivo.ibscbs_ncm_desc || ""),
+                  quantidade: Number(servicoEfetivo.ibscbs_ncm_qty || 0),
                 }
               : null,
         },
@@ -520,7 +575,9 @@ async function finalizarAutorizacao(input: {
       const ja = await one<any>(`SELECT * FROM fiscal_nfse WHERE company_id = ? AND dps_id = ?`, [companyId, dpsRow.id]);
       if (ja) nfse = ja;
     } else {
-      const issCents = input.issAmountCents ?? Math.round((dpsRow.amount_cents * Number(dpsRow.iss_rate ?? 0)) / 100);
+      const baseFallback = Number(dpsRow.tax_base_cents ?? dpsRow.amount_cents ?? 0);
+      const issFallback = Number(dpsRow.iss_amount_cents ?? 0) || Math.round((baseFallback * Number(dpsRow.iss_rate ?? 0)) / 100);
+      const issCents = input.issAmountCents ?? issFallback;
       const nfseId = await insertNfse(companyId, {
         dpsId: dpsRow.id,
         accessKey: input.accessKey,
@@ -532,6 +589,7 @@ async function finalizarAutorizacao(input: {
         takerDoc: dpsRow.taker_doc,
         amountCents: dpsRow.amount_cents,
         issAmountCents: issCents,
+        reservationId: dpsRow.source_type === "reservation" ? dpsRow.source_id : null,
       });
       nfse = await one<any>(`SELECT * FROM fiscal_nfse WHERE id = ? AND company_id = ?`, [nfseId, companyId]);
       if (!nfse) throw new Error("NFS-e não gravada.");
@@ -560,13 +618,14 @@ async function finalizarAutorizacao(input: {
 async function insertNfse(companyId: number, d: {
   dpsId: number; accessKey: string; number: string; protocol: string; issueAt: string;
   competenceDate: string; takerName: string; takerDoc: string; amountCents: number; issAmountCents: number;
+  reservationId?: number | null;
 }): Promise<number> {
   const res = await run(
     `INSERT INTO fiscal_nfse
        (company_id, dps_id, access_key, number, protocol, issue_at, competence_date,
-        taker_name, taker_doc, amount_cents, iss_amount_cents, status)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,'autorizada')`,
-    [companyId, d.dpsId, d.accessKey, d.number, d.protocol, d.issueAt, d.competenceDate, d.takerName, d.takerDoc, d.amountCents, d.issAmountCents],
+        taker_name, taker_doc, amount_cents, iss_amount_cents, status, reservation_id)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,'autorizada',?)`,
+    [companyId, d.dpsId, d.accessKey, d.number, d.protocol, d.issueAt, d.competenceDate, d.takerName, d.takerDoc, d.amountCents, d.issAmountCents, d.reservationId ?? null],
   );
   return Number((res as any)?.meta?.last_row_id ?? 0);
 }

@@ -5,8 +5,8 @@ import { dateBR, dataHoraBR, money, today } from "@/lib/format";
 import { Alerta, Badge, Card, Empty, Field, Grid, LinkButton, PageHeader, Section, Stat } from "@/components/ui";
 import { Tabs } from "@/components/List";
 import { SubmitButton } from "@/components/SubmitButton";
-import MoneyInput from "@/components/MoneyInput";
 import { CERTIFICADO_PUBLICO_VAZIO, obterCertificadoParaTela } from "./dados";
+import EmissaoForm from "./EmissaoForm";
 import {
   listarArquivosDaNota,
   listarDpsFiscais,
@@ -16,7 +16,7 @@ import {
   listarServicosFiscais,
   listarTomadoresFiscais,
   obterConfigFiscal,
-  reservaParaEmissao,
+  prefillReservaParaEmissao,
   resumoFiscal,
 } from "@/lib/fiscal/db";
 import { MOTIVOS_CANCELAMENTO } from "@/lib/fiscal/dps";
@@ -27,7 +27,6 @@ import {
   cancelarNfseAction,
   consultarDpsAction,
   consultarNfseAction,
-  emitirNfseAction,
   removerCertificadoAction,
   salvarCertificadoAction,
   salvarConfiguracaoFiscalAction,
@@ -74,7 +73,7 @@ export default async function FiscalPage({
     listarOperacoesFiscais(cid, 50),
   ]);
 
-  const reserva = aba === "emitir" && sp.reserva ? await reservaParaEmissao(cid, Number(sp.reserva) || 0) : null;
+  const reservaPrefill = aba === "emitir" && sp.reserva ? await prefillReservaParaEmissao(cid, Number(sp.reserva) || 0) : null;
   const arquivosPorNota = new Map<number, any[]>();
   if (aba === "notas") {
     for (const n of notas) arquivosPorNota.set(n.id, await listarArquivosDaNota(cid, n.id));
@@ -196,102 +195,41 @@ export default async function FiscalPage({
 
       {aba === "emitir" && (
         <div className="space-y-4">
-          {!admin && <Alerta tone="ambar">A emissão de NFS-e é restrita ao administrador da empresa.</Alerta>}
-          {!config || !certificado || certificado.situacao === "ausente" || certificado.situacao === "expirado" ? (
-            <Alerta tone="ambar" title="Emissão indisponível">
-              A emissão exige configuração fiscal completa, emissão ativada e certificado A1 válido. Ajuste em Configurações fiscais.
-            </Alerta>
-          ) : null}
-          {reserva && (
-            <Alerta tone="azul" title={`Emissão a partir da reserva ${reserva.number}`}>
-              Os dados do tomador foram pré-preenchidos com o cliente da reserva. Confira CPF/CNPJ, endereço, município (IBGE) e UF antes de emitir.
-              A descrição e o código de serviço vêm do serviço fiscal escolhido — o sistema não presume tributação de locação (Súmula Vinculante 31).
-            </Alerta>
-          )}
-
-          <Section title="Dados da emissão">
-            <form action={emitirNfseAction} className="space-y-3">
-              <input type="hidden" name="tok" value={tok} />
-              <input type="hidden" name="source_type" value={reserva ? "reservation" : "manual"} />
-              {reserva && <input type="hidden" name="source_id" value={reserva.id} />}
-
-              <Grid>
-                <Field label="Serviço fiscal *" className="sm:col-span-2">
-                  <select name="service_config_id" required className="campo" defaultValue={servicos.find((s) => s.active)?.id ?? ""}>
-                    <option value="" disabled>Selecione o serviço configurado…</option>
-                    {servicos.filter((s) => s.active).map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} · código {s.service_code} · ISS {String(s.iss_rate).replace(".", ",")}%
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Valor do serviço (R$) *">
-                  <MoneyInput name="amount" defaultCents={reserva?.total_cents ? Number(reserva.total_cents) : undefined} required className="campo" />
-                </Field>
-                <Field label="Competência *" hint="Data em que o serviço foi prestado (AAAA-MM-DD).">
-                  <input name="competence_date" type="date" defaultValue={today()} required className="campo" />
-                </Field>
-                <Field label="Descrição do serviço" hint="Opcional — vazio usa a descrição do serviço fiscal." className="sm:col-span-2">
-                  <input name="description" maxLength={2000} className="campo" />
-                </Field>
-              </Grid>
-
-              <h3 className="pt-2 text-sm font-bold uppercase tracking-wide text-stone-600">Tomador do serviço</h3>
-              <Grid>
-                <Field label="CPF/CNPJ *">
-                  <input name="taker_doc" defaultValue={reserva?.customer_doc ?? ""} required className="campo" inputMode="numeric" />
-                </Field>
-                <Field label="Nome / razão social *">
-                  <input name="taker_name" defaultValue={reserva?.customer_name ?? ""} required className="campo" />
-                </Field>
-                <Field label="E-mail">
-                  <input name="taker_email" type="email" defaultValue={reserva?.customer_email ?? ""} className="campo" />
-                </Field>
-                <Field label="Telefone">
-                  <input name="taker_phone" defaultValue={reserva?.customer_phone ?? ""} className="campo" />
-                </Field>
-                <Field label="Endereço *" className="sm:col-span-2">
-                  <input name="taker_street" defaultValue={reserva?.customer_address ?? ""} required className="campo" />
-                </Field>
-                <Field label="Número *">
-                  <input name="taker_number" required className="campo" />
-                </Field>
-                <Field label="Complemento">
-                  <input name="taker_complement" className="campo" />
-                </Field>
-                <Field label="Bairro *">
-                  <input name="taker_district" defaultValue={reserva?.customer_district ?? ""} required className="campo" />
-                </Field>
-                <Field label="Município *">
-                  <input name="taker_city" defaultValue={reserva?.customer_city ?? config?.address_city ?? ""} required className="campo" />
-                </Field>
-                <Field label="UF *">
-                  <input name="taker_state" defaultValue={config?.address_state ?? ""} maxLength={2} required className="campo" />
-                </Field>
-                <Field label="CEP">
-                  <input name="taker_zip" defaultValue={reserva?.customer_zip ?? ""} className="campo" inputMode="numeric" />
-                </Field>
-                <Field label="Município IBGE *" hint="7 dígitos do município do tomador.">
-                  <input name="taker_municipality_ibge" defaultValue={config?.municipality_ibge ?? ""} required className="campo" inputMode="numeric" />
-                </Field>
-              </Grid>
-
-              {tomadores.length > 0 && (
-                <p className="text-xs text-stone-500">
-                  O tomador identificado pelo CPF/CNPJ é atualizado/registrado automaticamente para a empresa.
-                </p>
-              )}
-
-              <Alerta tone="azul">
-                A emissão só é confirmada após a autorização oficial do ambiente nacional. Em caso de timeout, a DPS fica
-                &quot;aguardando confirmação&quot; e deve ser consultada — não envie novamente.
-              </Alerta>
-              <SubmitButton variant="sucesso" className="w-full sm:w-auto" disabled={!admin || !config || !certificado || certificado.situacao === "expirado"}>
-                Gerar, assinar e enviar DPS
-              </SubmitButton>
-            </form>
-          </Section>
+          <EmissaoForm
+            servicos={servicos
+              .filter((s) => s.active)
+              .map((s) => ({
+                id: Number(s.id),
+                name: String(s.name ?? ""),
+                service_code: String(s.service_code ?? ""),
+                description: String(s.description ?? ""),
+                iss_rate: Number(s.iss_rate ?? 0),
+                withholding_indicator: String(s.withholding_indicator ?? "nao"),
+                issqn_taxation: String(s.issqn_taxation ?? "1"),
+              }))}
+            config={
+              config
+                ? {
+                    emission_enabled: !!config.emission_enabled,
+                    address_city: String(config.address_city ?? ""),
+                    address_state: String(config.address_state ?? ""),
+                    municipality_ibge: String(config.municipality_ibge ?? ""),
+                    environment: String(config.environment ?? "homologacao"),
+                  }
+                : null
+            }
+            tok={tok}
+            reservaInicial={reservaPrefill}
+            podeEmitir={
+              admin &&
+              !!config &&
+              !!certificado &&
+              certificado.situacao !== "ausente" &&
+              certificado.situacao !== "expirado"
+            }
+            hoje={today()}
+            temTomadores={tomadores.length > 0}
+          />
 
           <Section title="Histórico das últimas DPS">
             {dps.length === 0 ? (
@@ -371,6 +309,17 @@ export default async function FiscalPage({
                           </p>
                           <p className="break-all text-xs text-stone-500">Chave: {n.access_key}</p>
                           {n.protocol && <p className="text-xs text-stone-500">Protocolo: {n.protocol}</p>}
+                          {(n.reservation_id || n.source_id) && (
+                            <p className="text-xs text-stone-500">
+                              Reserva de origem:{" "}
+                              <Link
+                                href={`/reservas/${n.reservation_id ?? n.source_id}`}
+                                className="font-semibold text-marca-600"
+                              >
+                                {n.reservation_number || `#${n.reservation_id ?? n.source_id}`}
+                              </Link>
+                            </p>
+                          )}
                           {n.status === "cancelada" && n.cancellation_reason && (
                             <p className="text-xs text-stone-500">Cancelamento: {n.cancellation_reason}</p>
                           )}

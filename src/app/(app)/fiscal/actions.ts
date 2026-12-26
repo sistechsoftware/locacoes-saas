@@ -159,6 +159,8 @@ export async function emitirNfseAction(fd: FormData) {
     voltar("emitir", { erro: `Não consegui ler o valor "${bruto}". Use por exemplo 1.234,56.` });
   }
   const amountCents = parseMoney(bruto);
+  const brutoDeducoes = texto(fd, "deductions");
+  const deductionsCents = brutoDeducoes ? parseMoney(brutoDeducoes) : 0;
   const tok = texto(fd, "tok");
   const sourceType = texto(fd, "source_type") === "reservation" ? "reservation" : "manual";
   const sourceId = sourceType === "reservation" ? Number(fd.get("source_id")) || null : null;
@@ -178,6 +180,11 @@ export async function emitirNfseAction(fd: FormData) {
     amountCents,
     competenceDate: competencia,
     description: texto(fd, "description"),
+    deductionsCents,
+    serviceCode: texto(fd, "service_code"),
+    issRate: texto(fd, "iss_rate"),
+    withholdingIndicator: texto(fd, "withholding_indicator"),
+    permitirAdicional: texto(fd, "permitir_adicional") === "1",
   });
 
   if (!r.ok) {
