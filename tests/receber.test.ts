@@ -97,7 +97,7 @@ describe("Teste 9 - recebimento parcial", () => {
 
   it("parcela de R$ 500 com R$ 300 recebidos fica parcial", async () => {
     const id = await locacao(50000);
-    await gerarRecebiveis({ tipo: "locacao", reservationId: id }, { parcelas: 1, primeiroVencimento: "2026-12-20" });
+    await gerarRecebiveis({ tipo: "locacao", reservationId: id }, { parcelas: 1, primeiroVencimento: "2099-12-20" });
     const [parcela] = await recebiveisDe({ tipo: "locacao", reservationId: id });
     await receber(parcela.id, 30000);
 

@@ -303,7 +303,7 @@ describe("leitura de dados do portal", () => {
 
   it("reservas do portal carregam as marcas de fidelidade certas", async () => {
     await locacao(clienteId);
-    await locacao(clienteId, "confirmada", 50000, "2026-12-20");
+    await locacao(clienteId, "confirmada", 50000, "2099-12-20");
     const rs = await reservasDoCliente(clienteId);
     const concluida = rs.find((r) => r.status === "finalizada");
     const futura = rs.find((r) => r.status === "confirmada");
