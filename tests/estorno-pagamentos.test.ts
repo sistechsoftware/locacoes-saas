@@ -219,7 +219,7 @@ describe("estornar pagamento", () => {
 
   it("reabre a parcela quitada dentro do mesmo batch", async () => {
     const r = await reserva(50000);
-    await gerarRecebiveis({ tipo: "locacao", reservationId: r }, { parcelas: 1, primeiroVencimento: "2026-12-10" });
+    await gerarRecebiveis({ tipo: "locacao", reservationId: r }, { parcelas: 1, primeiroVencimento: "2099-12-10" });
     const [parcela] = await listarEntries({ direction: "receber" }, EMPRESA);
     const p = await pagamento(r, 50000, parcela.id);
     await run(`UPDATE financial_entries SET status = 'quitada' WHERE id = ?`, [parcela.id]);

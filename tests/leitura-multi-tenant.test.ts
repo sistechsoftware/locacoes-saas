@@ -258,8 +258,9 @@ const LISTAS: Tela[] = [
   { rota: "estoque", positivo: "Mesa A" },
   { rota: "clientes", positivo: "Cliente Alice" },
   { rota: "historico", positivo: "Auditoria A" },
-  { rota: "relatorios", positivo: "Cliente Alice" },
-  { rota: "financeiro", sp: { aba: "entradas" }, positivo: "Cliente Alice" },
+  // O cenario usa outubro/2026; o periodo vai explicito para o teste nao depender do mes corrente.
+  { rota: "relatorios", sp: { p: "personalizado", de: "2026-10-01", ate: "2026-10-31" }, positivo: "Cliente Alice" },
+  { rota: "financeiro", sp: { aba: "entradas", de: "2026-10-01", ate: "2026-10-31" }, positivo: "Cliente Alice" },
   { rota: "reservas", positivo: "LIMA-001" },
   { rota: "contratos", positivo: "CTR-A" },
   { rota: "orcamentos", positivo: "ORC-A" },
