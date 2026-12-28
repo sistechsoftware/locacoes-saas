@@ -279,13 +279,11 @@ describe("idempotência — não duplicar cobrança", () => {
     assert.equal(primeira.ok, false, "primeira tentativa falha sem lançar");
 
     // 2ª tentativa: o Asaas devolve a cobrança criada anteriormente (mesma
-    // externalReference + vencimento) — a retentativa recupera em vez de POSTar.
+    // externalReference) — a retentativa recupera em vez de POSTar.
     const sub = await one<any>(`SELECT id, current_period_end FROM subscriptions WHERE company_id = 1`);
     const ref = `subscription:${sub.id}:${sub.current_period_end}`;
-    // vencimento calculado pelo sistema: período + 30 dias (meio-dia UTC)
-    const vencEsperado = new Date(Date.parse(`${sub.current_period_end}T12:00:00Z`) + 30 * 86400000)
-      .toISOString()
-      .slice(0, 10);
+    // cobrança antecipada: vencimento = current_period_end (início do período pago)
+    const vencEsperado = sub.current_period_end;
     const recupera = fakeAsaas({
       pagamentosPorRef: [
         { id: "pay_rec", status: "PENDING", billingType: "UNDEFINED", value: 79.9, dueDate: vencEsperado, externalReference: ref, invoiceUrl: "https://asaas.test/rec" },
