@@ -142,9 +142,12 @@ describe("cobranca PIX (Asaas fake via gancho)", () => {
       assert.equal(pag.amount_cents, 7990);
       const dias = (Date.parse(pag.period_end) - Date.parse(pag.period_start)) / 86400000;
       assert.equal(dias, 30);
+      // cobrança antecipada: o vencimento é o início do período pago
+      assert.equal(pag.due_date, pag.period_start);
 
-      const sub = await one<any>(`SELECT asaas_customer_id FROM subscriptions WHERE company_id = 1`);
+      const sub = await one<any>(`SELECT asaas_customer_id, current_period_end FROM subscriptions WHERE company_id = 1`);
       assert.equal(sub.asaas_customer_id, "cus_1");
+      assert.equal(pag.period_start, sub.current_period_end, "o período cobrado começa no fim do período atual");
     } finally {
       billing.__definirAsaasTeste(null);
     }
@@ -241,6 +244,47 @@ describe("cobranca PIX (Asaas fake via gancho)", () => {
   });
 });
 
+describe("ativacao pelo periodo gravado na fatura", () => {
+  beforeEach(cenario);
+
+  it("pagamento confirmado aplica o periodo da fatura, nao uma contagem a partir de hoje", async () => {
+    const { processarEventoPayment } = await import("../src/lib/billing.ts");
+    await assinaturaAtiva(); // período vigente encerrado (2026-09-30)
+    await run(
+      `INSERT INTO subscription_payments (company_id, subscription_id, asaas_payment_id, amount_cents, status, due_date, period_start, period_end)
+       VALUES (1, (SELECT id FROM subscriptions WHERE company_id = 1), 'pay_per', 7990, 'pending', ?, ?, ?)`,
+      [diaBR(-10), diaBR(-10), diaBR(20)],
+    );
+    await processarEventoPayment("PAYMENT_RECEIVED", { payment: { id: "pay_per", billingType: "PIX" } });
+    const s = await one<any>(
+      `SELECT status, current_period_start, current_period_end FROM subscriptions WHERE company_id = 1`,
+    );
+    assert.equal(s.status, "active");
+    assert.equal(s.current_period_start, diaBR(-10), "início = início gravado na fatura");
+    assert.equal(s.current_period_end, diaBR(20), "fim = fim gravado na fatura (não hoje + 30)");
+  });
+
+  it("fatura antiga paga depois de uma renovacao nao encurta o periodo vigente", async () => {
+    const { processarEventoPayment } = await import("../src/lib/billing.ts");
+    await run(
+      `INSERT INTO subscriptions (company_id, plan_id, status, current_period_start, current_period_end)
+       VALUES (1, 1, 'active', ?, ?)`,
+      [diaBR(0), diaBR(60)],
+    );
+    await run(
+      `INSERT INTO subscription_payments (company_id, subscription_id, asaas_payment_id, amount_cents, status, due_date, period_start, period_end)
+       VALUES (1, (SELECT id FROM subscriptions WHERE company_id = 1), 'pay_old', 7990, 'pending', ?, ?, ?)`,
+      [diaBR(-30), diaBR(-30), diaBR(0)],
+    );
+    await processarEventoPayment("PAYMENT_RECEIVED", { payment: { id: "pay_old", billingType: "PIX" } });
+    const s = await one<any>(
+      `SELECT current_period_start, current_period_end FROM subscriptions WHERE company_id = 1`,
+    );
+    assert.equal(s.current_period_start, diaBR(0), "início preservado");
+    assert.equal(s.current_period_end, diaBR(60), "fim não é encurtado pela fatura antiga");
+  });
+});
+
 describe("rotina diaria de inadimplencia", () => {
   beforeEach(cenario);
 
@@ -281,6 +325,59 @@ describe("rotina diaria de inadimplencia", () => {
     assert.equal(r.trialsExpirados, 1);
     const sub = await one<any>(`SELECT status FROM subscriptions WHERE company_id = 1`);
     assert.equal(sub.status, "suspended");
+  });
+
+  it("periodo ativo perto do fim gera a cobranca antecipada com vencimento em current_period_end", async () => {
+    const billing = await import("../src/lib/billing.ts");
+    const fim = diaBR(3);
+    await run(
+      `INSERT INTO subscriptions (company_id, plan_id, status, current_period_start, current_period_end)
+       VALUES (1, 1, 'active', ?, ?)`,
+      [diaBR(-27), fim],
+    );
+    const fakeFetch = (async (url: any, init: any) => {
+      const u = String(url);
+      if (u.includes("/v3/customers?")) {
+        return new Response(JSON.stringify({ data: [{ id: "cus_1", name: "Empresa Demo", cpfCnpj: "11144477735" }] }), {
+          status: 200,
+        });
+      }
+      if (u.includes("/v3/payments?externalReference=")) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      if (u.endsWith("/v3/payments") && init?.method === "POST") {
+        const corpo = JSON.parse(init.body);
+        return new Response(
+          JSON.stringify({
+            id: "pay_ant",
+            status: "PENDING",
+            billingType: "UNDEFINED",
+            value: corpo.value,
+            dueDate: corpo.dueDate,
+            invoiceUrl: "https://asaas.test/ant",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ errors: [{ code: "404", description: "rota desconhecida" }] }), { status: 404 });
+    }) as any;
+    billing.__definirAsaasTeste({ apiKey: "teste", baseUrl: "https://asaas-fake.test", fetchImpl: fakeFetch });
+    try {
+      const r = await billing.rotinaDiariaBilling();
+      assert.equal(r.cobrancasGeradas, 1);
+      assert.equal(r.periodosVencidos, 0);
+      const sub = await one<any>(`SELECT status FROM subscriptions WHERE company_id = 1`);
+      assert.equal(sub.status, "active", "continua ativa: o vencimento ainda não chegou");
+      const pag = await one<any>(
+        `SELECT due_date, period_start, period_end FROM subscription_payments WHERE asaas_payment_id = 'pay_ant'`,
+      );
+      assert.ok(pag, "cobrança registrada localmente");
+      assert.equal(pag.due_date, fim, "vencimento = current_period_end");
+      assert.equal(pag.period_start, fim, "período pago começa no fim do período atual");
+      assert.equal(pag.period_end, diaBR(33), "período de 30 dias");
+    } finally {
+      billing.__definirAsaasTeste(null);
+    }
   });
 });
 

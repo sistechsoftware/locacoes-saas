@@ -309,6 +309,13 @@ async function lerEstadoAssinatura(companyId: number): Promise<EstadoAssinatura>
 const LIMITE_TOLERANCIA_DIAS = 7;
 
 /**
+ * Dias de antecedência da cobrança antecipada: a rotina diária gera a fatura
+ * do próximo período até N dias antes de current_period_end, com vencimento no
+ * próprio current_period_end (início do período pago).
+ */
+const DIAS_ANTECEDENCIA = 5;
+
+/**
  * Valida CPF (11 dígitos) e CNPJ (14 dígitos) pelos dígitos verificadores.
  *
  * O Asaas rejeita documento malformado com erro genérico ("CPF/CNPJ informado
@@ -353,11 +360,20 @@ function proximoVencimento(base?: string): string {
   return diaISO(30, base);
 }
 
-/** Datas (YYYY-MM-DD) do período coberto pela próxima cobrança. */
+/**
+ * Datas (YYYY-MM-DD) do período coberto pela próxima cobrança.
+ *
+ * Cobrança ANTECIPADA: a fatura cobre [current_period_end, +30) e vence no
+ * próprio current_period_end — o cliente paga o próximo período antes de
+ * usá-lo. Se a fatura sair com o período já iniciado (fallback da rotina
+ * diária ou botão manual), o vencimento passa a ser hoje: o Asaas não aceita
+ * vencimento no passado.
+ */
 function periodoDaCobranca(sub: Subscription): { vencimento: string; periodStart: string; periodEnd: string } {
-  const periodStart = sub.current_period_end ?? diaISO(0);
+  const hoje = hojeISO();
+  const periodStart = sub.current_period_end ?? hoje;
   return {
-    vencimento: proximoVencimento(sub.current_period_end ?? undefined),
+    vencimento: meioDiaUTC(periodStart) >= meioDiaUTC(hoje) ? periodStart : hoje,
     periodStart,
     periodEnd: diaISO(30, periodStart),
   };
@@ -397,6 +413,10 @@ async function registrarCobrancaLocal(
 /**
  * Gera a cobrança do próximo período.
  *
+ * Cobrança ANTECIPADA: o período coberto é [current_period_end, +30) e o
+ * vencimento é o próprio current_period_end. Fatura emitida com o período já
+ * iniciado vence hoje (ver periodoDaCobranca).
+ *
  * Fluxo: garante assinatura -> garante cliente no Asaas (externalReference
  * `company:<id>`) -> cria o payment com o meio pedido -> registra em
  * subscription_payments com o período coberto.
@@ -412,11 +432,13 @@ async function registrarCobrancaLocal(
  *    hospedada pelo Asaas.
  *
  * Idempotência (não duplicar cobrança em retentativa/duplo clique):
- *  1. cobrança pendente e ainda válida do MESMO período já registrada ->
- *     devolve a existente sem tocar no Asaas;
+ *  1. cobrança em aberto (pendente ou vencida) do MESMO período já registrada
+ *     -> devolve a existente sem tocar no Asaas. Cobrança vencida CONTINUA
+ *     reaproveitada: gerar outra duplicaria a dívida do cliente — o caminho
+ *     é pagar a fatura em aberto;
  *  2. criação anterior que falhou DEPOIS de o Asaas gravar (timeout) ->
  *     a externalReference `subscription:<id>:<periodo>` localiza a cobrança
- *    remota pendente e o registro local é completado.
+ *    remota em aberto (PENDING/OVERDUE) e o registro local é completado.
  *
  * Sem Asaas configurado, devolve { ok:false, motivo:"asaas_nao_configurado" }.
  */
@@ -485,14 +507,14 @@ export async function gerarCobrancaPeriodo(
 
   const periodo = periodoDaCobranca(sub);
   const { periodStart, periodEnd } = periodo;
-  const vencimento = opts.vencimento ?? periodo.vencimento;
-  const hoje = hojeISO();
+  let vencimento = opts.vencimento ?? periodo.vencimento;
 
   /**
-   * Idempotência local: o MESMO período já tem cobrança pendente ainda
-   * válida (vencimento >= hoje) -> devolve ela. Cobre duplo clique e
-   * retentativa de tela sem criar segunda cobrança nem tocar no Asaas.
-   * Cobrança vencida não trava: o operador pode gerar uma nova.
+   * Idempotência local: o MESMO período já tem cobrança em aberto (pendente
+   * ou vencida) -> devolve ela. Cobre duplo clique e retentativa de tela sem
+   * criar segunda cobrança nem tocar no Asaas. A cobrança vencida também é
+   * reaproveitada: com vencimento no início do período (cobrança antecipada),
+   * gerar outra depois do vencimento duplicaria a dívida do cliente.
    */
   const existente = await one<{
     id: number;
@@ -506,10 +528,9 @@ export async function gerarCobrancaPeriodo(
        FROM subscription_payments
       WHERE company_id = ? AND subscription_id = ?
         AND period_start = ? AND period_end = ?
-        AND status = 'pending' AND asaas_payment_id IS NOT NULL
-        AND due_date IS NOT NULL AND due_date >= ?
+        AND status IN ('pending','overdue') AND asaas_payment_id IS NOT NULL
       ORDER BY id DESC LIMIT 1`,
-    [companyId, sub.id, periodStart, periodEnd, hoje],
+    [companyId, sub.id, periodStart, periodEnd],
   );
   if (existente?.asaas_payment_id) {
     return {
@@ -543,13 +564,14 @@ export async function gerarCobrancaPeriodo(
       await run(`UPDATE subscriptions SET asaas_customer_id = ? WHERE id = ?`, [customerId, sub.id]);
     }
 
-    // Idempotência remota (best-effort): cobrança pendente já existente no
-    // Asaas para este período -> só completa o registro local.
+    // Idempotência remota (best-effort): cobrança em aberto já existente no
+    // Asaas para este período -> só completa o registro local. O vencimento é
+    // o da própria cobrança recuperada (pode diferir do calculado agora).
     let recuperada: AsaasPayment | null = null;
     try {
       const candidatas = await client.listPaymentsByExternalReference(refExterna);
       recuperada =
-        candidatas.find((p) => p.id && p.status === "PENDING" && p.dueDate === vencimento) ?? null;
+        candidatas.find((p) => p.id && (p.status === "PENDING" || p.status === "OVERDUE")) ?? null;
     } catch {
       // Lookup é otimização de segurança: falha não impede a criação normal.
     }
@@ -557,6 +579,7 @@ export async function gerarCobrancaPeriodo(
     let payment: AsaasPayment;
     if (recuperada) {
       payment = recuperada;
+      vencimento = payment.dueDate || vencimento;
       await registrarCobrancaLocal(companyId, sub.id, payment, plano.price_cents, vencimento, periodStart, periodEnd).catch(
         () => {},
       );
@@ -759,8 +782,11 @@ export async function processarEventoPayment(event: string, payload: any): Promi
     subscription_id: number;
     amount_cents: number;
     status: string;
+    period_start: string | null;
+    period_end: string | null;
   }>(
-    `SELECT id, company_id, subscription_id, amount_cents, status FROM subscription_payments WHERE asaas_payment_id = ?`,
+    `SELECT id, company_id, subscription_id, amount_cents, status, period_start, period_end
+       FROM subscription_payments WHERE asaas_payment_id = ?`,
     [asaasId],
   );
   // Pagamento desconhecido (criado fora do sistema): registra e sai.
@@ -804,7 +830,10 @@ export async function processarEventoPayment(event: string, payload: any): Promi
   );
 
   if (statusFinal === "received" || statusFinal === "confirmed") {
-    await ativarAssinatura(linha.company_id, linha.subscription_id, linha.amount_cents, meioConfirmado ?? undefined);
+    await ativarAssinatura(linha.company_id, linha.subscription_id, linha.amount_cents, meioConfirmado ?? undefined, {
+      start: linha.period_start,
+      end: linha.period_end,
+    });
   }
 }
 
@@ -829,18 +858,44 @@ function normalizarStatus(event: string, statusAsaas?: string): string {
   }
 }
 
-/** Recebimento confirmado: assinatura ativa e período renovado (+30 dias). */
-async function ativarAssinatura(companyId: number, subscriptionId: number, amountCents: number, billingType?: string) {
+/**
+ * Recebimento confirmado: assinatura ativa com o período GRAVADO NA FATURA.
+ *
+ * A fatura guarda o período que ela pagou (period_start/period_end) e é isso
+ * que vira o período vigente da assinatura — nunca uma contagem a partir de
+ * hoje, que fazia o período pago divergir da fatura. Faturas antigas sem
+ * período gravado mantêm o cálculo anterior (+30 dias da base).
+ */
+async function ativarAssinatura(
+  companyId: number,
+  subscriptionId: number,
+  amountCents: number,
+  billingType?: string,
+  periodo?: { start: string | null; end: string | null },
+) {
   const hoje = hojeISO();
-  const atual = await one<{ current_period_end: string | null }>(
-    `SELECT current_period_end FROM subscriptions WHERE id = ?`,
+  const atual = await one<{ current_period_start: string | null; current_period_end: string | null }>(
+    `SELECT current_period_start, current_period_end FROM subscriptions WHERE id = ?`,
     [subscriptionId],
   );
-  const base = atual?.current_period_end && meioDiaUTC(atual.current_period_end) > meioDiaUTC(hoje)
-    ? atual.current_period_end
-    : hoje;
-  const novoFim = diaISO(30, base);
-  const novoInicio = base;
+  let novoInicio: string;
+  let novoFim: string;
+  if (periodo?.start && periodo?.end) {
+    novoInicio = periodo.start;
+    novoFim = periodo.end;
+    // Fatura antiga paga depois de uma renovação já aplicada não encurta o
+    // período vigente (proteção contra webhook fora de ordem).
+    if (atual?.current_period_end && meioDiaUTC(atual.current_period_end) > meioDiaUTC(novoFim)) {
+      novoInicio = atual.current_period_start ?? novoInicio;
+      novoFim = atual.current_period_end;
+    }
+  } else {
+    const base = atual?.current_period_end && meioDiaUTC(atual.current_period_end) > meioDiaUTC(hoje)
+      ? atual.current_period_end
+      : hoje;
+    novoInicio = base;
+    novoFim = diaISO(30, base);
+  }
   await run(
     `UPDATE subscriptions SET status = 'active',
        current_period_start = ?, current_period_end = ?,
@@ -937,7 +992,11 @@ export type RotinaDiariaResultado = {
 /**
  * Roda uma vez por dia (cron) para TODAS as empresas:
  *  1. trial vencido e sem pagamento -> suspended;
- *  2. período ativo que venceu -> past_due e tenta gerar a próxima cobrança;
+ *  2. período ativo perto de vencer (até DIAS_ANTECEDENCIA antes do fim) ->
+ *     gera a cobrança antecipada do próximo período, com vencimento em
+ *     current_period_end (a assinatura segue active até o vencimento);
+ *  2b. período ativo já vencido (a antecipada não saiu) -> past_due e tenta
+ *     gerar a cobrança do ciclo, com vencimento hoje;
  *  3. past_due com cobrança vencida há mais de 7 dias -> suspended.
  *
  * Etapa 5: também avisa o owner por e-mail quando o trial está acabando
@@ -990,7 +1049,23 @@ export async function rotinaDiariaBilling(): Promise<RotinaDiariaResultado> {
     if (avisou) r.avisosTrialEnviados++;
   }
 
-  // 2) Períodos ativos vencidos: marca past_due e tenta cobrar o próximo ciclo
+  // 2) Cobrança ANTECIPADA: assinatura ativa com o período terminando dentro
+  // da janela de antecedência -> gera a fatura do próximo período (vencimento
+  // em current_period_end). A idempotência de gerarCobrancaPeriodo impede
+  // nova cobrança enquanto a fatura do mesmo período estiver em aberto.
+  const vencendo = await all<{ id: number; company_id: number }>(
+    `SELECT id, company_id FROM subscriptions
+      WHERE status = 'active' AND current_period_end IS NOT NULL
+        AND current_period_end >= ? AND current_period_end <= ?`,
+    [hoje, diaISO(DIAS_ANTECEDENCIA, hoje)],
+  );
+  for (const v of vencendo) {
+    const gerou = await gerarCobrancaPeriodo(v.company_id);
+    if (gerou.ok && !gerou.reutilizada) r.cobrancasGeradas++;
+  }
+
+  // 2b) Períodos ativos JÁ vencidos (a antecipada não saiu): marca past_due e
+  // garante a cobrança do ciclo — vencimento hoje (período já iniciado).
   const vencidos = await all<{ id: number; company_id: number }>(
     `SELECT id, company_id FROM subscriptions WHERE status = 'active' AND current_period_end IS NOT NULL AND current_period_end < ?`,
     [hoje],
@@ -1000,7 +1075,7 @@ export async function rotinaDiariaBilling(): Promise<RotinaDiariaResultado> {
     r.periodosVencidos++;
     r.marcadasPastDue++;
     const gerou = await gerarCobrancaPeriodo(v.company_id);
-    if (gerou.ok) r.cobrancasGeradas++;
+    if (gerou.ok && !gerou.reutilizada) r.cobrancasGeradas++;
   }
 
   // 3) past_due antigo: suspende

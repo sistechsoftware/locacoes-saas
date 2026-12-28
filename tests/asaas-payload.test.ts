@@ -135,7 +135,7 @@ describe("payload da cobrança", () => {
     assert.ok(post, "cobrança criada via POST /v3/payments");
 
     const plano = await one<any>(`SELECT name, price_cents FROM plans WHERE id = 1`);
-    const sub = await one<any>(`SELECT id FROM subscriptions WHERE company_id = 1`);
+    const sub = await one<any>(`SELECT id, current_period_end FROM subscriptions WHERE company_id = 1`);
 
     // Campos que efetivamente saem daqui (é a lista COMPLETA enviada).
     assert.deepEqual(
@@ -147,6 +147,7 @@ describe("payload da cobrança", () => {
     assert.equal(post!.body.billingType, "PIX");
     assert.equal(post!.body.value, plano.price_cents / 100, "valor vem do plano, em reais");
     assert.match(post!.body.dueDate, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(post!.body.dueDate, sub.current_period_end, "cobrança antecipada: vencimento em current_period_end");
     assert.equal(
       post!.body.description,
       `Assinatura ${plano.name} — Empresa Demo`,
