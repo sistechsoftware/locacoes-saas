@@ -55,7 +55,7 @@ const VIEW: Record<Module, readonly Role[]> = {
   fretes:        ["owner", "admin", "operacional", "financeiro", "viewer"],
   financeiro:    ["owner", "admin", "financeiro"],
   /* Fiscal: owner/admin administram e emitem; financeiro apenas acompanha.
-     Módulo fundamental (não entra em RECURSOS pagos). */
+     O acesso ao módulo segue o recurso pago "fiscal" (plano Profissional+). */
   fiscal:        ["owner", "admin", "financeiro"],
   compras:       ["owner", "admin", "operacional", "financeiro", "viewer"],
   promocoes:     ["owner", "admin", "operacional", "viewer"],

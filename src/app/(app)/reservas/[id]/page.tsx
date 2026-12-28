@@ -104,9 +104,10 @@ export default async function ReservaPage({
    * eram três esperas encadeadas (gate → reserva → operação) e cada espera
    * era uma volta ao D1 antes de qualquer dado da tela aparecer.
    */
-  const [contratoLiberado, fidelidadeLiberada, operacao, r] = await Promise.all([
+  const [contratoLiberado, fidelidadeLiberada, fiscalLiberado, operacao, r] = await Promise.all([
     temRecurso(user, "contratos"),
     temRecurso(user, "fidelidade"),
+    temRecurso(user, "fiscal"),
     // nomenclaturas e visibilidade configuradas pela empresa (Configurações → Operação)
     getOperacao(),
     getReservation(Number(id), cid),
@@ -232,9 +233,9 @@ export default async function ReservaPage({
    * aqui so para acompanhamento — nenhuma acao desta secao toca status
    * financeiro, pagamentos, adiantamentos, saldo ou quantidades contratadas.
    */
-  // Documentos fiscais vinculados à reserva (só para quem pode ver o módulo Fiscal).
-  const verFiscal = canView(user.role, "fiscal");
-  const emitirFiscal = canEdit(user.role, "fiscal");
+  // Documentos fiscais vinculados à reserva (só para quem pode ver o módulo Fiscal e tem o recurso no plano/liberação).
+  const verFiscal = fiscalLiberado && canView(user.role, "fiscal");
+  const emitirFiscal = fiscalLiberado && canEdit(user.role, "fiscal");
   const [fiscalNotas, fiscalDps] = verFiscal
     ? await Promise.all([listarNotasDaReserva(cid, r.id), listarDpsDaReserva(cid, r.id)])
     : [[], []];

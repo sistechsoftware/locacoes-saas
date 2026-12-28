@@ -54,6 +54,7 @@ const RECURSO_DO_MODULO: Partial<Record<Module, Recurso>> = {
   chat: "chat",
   fidelidade: "fidelidade",
   relatorios: "relatorios",
+  fiscal: "fiscal",
   fretes: "fretes",
   contratos: "contratos",
 };

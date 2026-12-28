@@ -37,6 +37,7 @@ export type Recurso =
   | "chat"
   | "relatorios"
   | "fidelidade"
+  | "fiscal"
   | "fretes"
   | "contratos"
   | "suporte";
@@ -91,6 +92,7 @@ export const RECURSOS: Record<Recurso, DefinicaoRecurso> = {
   chat: { nome: "Mensagens (chat)", minimo: "profissional", fundamental: false, categoria: "relacionamento", descricao: "Mensagens internas da equipe com arquivos." },
   relatorios: { nome: "Relatórios", minimo: "profissional", fundamental: false, categoria: "gestao", descricao: "Relatórios de desempenho e financeiros." },
   fidelidade: { nome: "Fidelidade", minimo: "profissional", fundamental: false, categoria: "relacionamento", descricao: "Programa de pontos e recompensas." },
+  fiscal: { nome: "Fiscal (NFS-e)", minimo: "profissional", fundamental: false, categoria: "gestao", descricao: "Emissão, consulta e cancelamento de NFS-e." },
   fretes: { nome: "Fretes", minimo: "empresarial", fundamental: false, categoria: "operacao", descricao: "Gestão e cálculo de fretes com rota." },
   contratos: { nome: "Contratos", minimo: "empresarial", fundamental: false, categoria: "gestao", descricao: "Contratos com assinatura digital." },
   // Sem módulo próprio no sistema hoje: registrado para a oferta não se
@@ -195,6 +197,7 @@ export function recursoDoCaminho(caminho: string): Recurso | null {
     ["/chat", "chat"],
     ["/fidelidade", "fidelidade"],
     ["/relatorios", "relatorios"],
+    ["/fiscal", "fiscal"],
     ["/fretes", "fretes"],
     ["/contratos", "contratos"],
   ];
@@ -221,6 +224,7 @@ export function recursoDaApi(caminho: string): Recurso | null {
   const p = caminho.split("?")[0];
   if (p === "/api/chat" || p.startsWith("/api/chat/")) return "chat";
   if (p.startsWith("/api/portal/")) return "portal";
+  if (p === "/api/fiscal" || p.startsWith("/api/fiscal/")) return "fiscal";
   if (p === "/api/geocode" || p === "/api/routes/opcoes") return "fretes";
   return null;
 }

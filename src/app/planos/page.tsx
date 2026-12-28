@@ -9,7 +9,7 @@ function money(centavos: number) {
 
 const DESTAQUES: Record<string, string[]> = {
   essencial: ["Reservas e orçamentos", "Clientes e estoque", "Financeiro", "Até 3 usuários"],
-  profissional: ["Tudo do Essencial", "Portal do cliente e chat", "Relatórios e fidelidade", "Até 10 usuários"],
+  profissional: ["Tudo do Essencial", "Portal do cliente e chat", "Relatórios, fidelidade e Fiscal (NFS-e)", "Até 10 usuários"],
   empresarial: ["Tudo do Profissional", "Fretes e contratos avançados", "Suporte prioritário", "Até 30 usuários"],
 };
 
